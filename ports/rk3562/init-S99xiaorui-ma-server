@@ -1,0 +1,25 @@
+#!/bin/sh
+# Start MA after Docker and the local Snapserver have been started.
+SERVICE=${XR_MA_SERVER_SERVICE:-/data/xiaorui/ma-server-service.sh}
+
+case "${1:-start}" in
+    start)
+        if [ ! -x "$SERVICE" ]; then
+            echo "xiaorui-ma-server: service script missing; skipping"
+            exit 0
+        fi
+        if ! "$SERVICE" start; then
+            echo "xiaorui-ma-server: could not start MA; continuing boot without MA" >&2
+        fi
+        ;;
+    stop)
+        [ ! -x "$SERVICE" ] || "$SERVICE" stop || true
+        ;;
+    restart)
+        [ ! -x "$SERVICE" ] || "$SERVICE" restart
+        ;;
+    status)
+        [ ! -x "$SERVICE" ] || "$SERVICE" status
+        ;;
+    *) echo "usage: $0 {start|stop|restart|status}" >&2; exit 2 ;;
+esac
