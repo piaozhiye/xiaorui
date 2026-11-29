@@ -9,7 +9,8 @@ build="$directory/build/native"
     -DLV_CONF_INCLUDE_SIMPLE -DLV_DRV_NO_CONF \
     -I"$build/include" -I"$lvgl_root/include" -I"$lvgl_root/include/lvgl" \
     -I"$directory" "$directory/runtime_test.c" "$directory/wayland_port.c" \
-    "$directory/ui_client.c" "$build/xdg-shell-protocol.c" \
+    "$directory/ui_client.c" "$directory/beat_client.c" "$directory/music_client.c" \
+    "$build/xdg-shell-protocol.c" \
     -L"$build/lib" -llvgl "${XR_HOST_WAYLAND_LIBRARY:--lwayland-client}" \
     -Wl,-rpath,'$ORIGIN/lib' -lm -lrt -lpthread -o "$build/runtime_test"
 
@@ -18,6 +19,8 @@ trap 'rm -rf "$test_dir"' EXIT
 export XR_UI_TEST_FONT="${XR_UI_TEST_FONT:-/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc}"
 "$build/runtime_test" scroll
 "$build/runtime_test" settings-scroll
+"$build/runtime_test" music-page
+"$build/runtime_test" settings-diagnostics
 "$build/runtime_test" degraded-exit
 check_fallback() {
     XR_UI_FONT="$test_dir/missing.otf" "$build/xiaorui_ui" \
@@ -29,3 +32,10 @@ check_fallback --settings
 check_fallback --demo
 check_fallback --settings --demo
 echo 'UI font fallback regressions passed'
+"${CC:-gcc}" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread \
+    "$directory/music_client_test.c" -o "$build/music_client_test"
+"$build/music_client_test"
+"${CC:-gcc}" -std=c11 -O2 -g -Wall -Wextra -Werror \
+    "$directory/beat_client.c" "$directory/beat_client_test.c" \
+    -lrt -o "$build/beat_client_test"
+"$build/beat_client_test"

@@ -51,8 +51,10 @@ class MutableVolumeTransport(FakeTransport):
 class FakeLibrary:
     def __init__(self):
         self.track = {"id": "a" * 20, "title": "sample.wav", "relative_path": "private/path.wav",
-                      "size_bytes": 4096, "duration_seconds": 1.0}
+                      "size_bytes": 4096, "duration_seconds": 1.0,
+                      "artist": "小瑞", "album": "测试专辑"}
         self.started = []
+        self.seek_positions = []
         self.stopped = []
         self.paused = []
         self.resumed = []
@@ -69,10 +71,11 @@ class FakeLibrary:
             raise MusicLibraryError("unknown track")
         return self.track, Path(self.track["relative_path"])
 
-    def start(self, track_id):
+    def start(self, track_id, position_seconds=0.0):
         if track_id != self.track["id"]:
             raise MusicLibraryError("unknown track")
         self.started.append(track_id)
+        self.seek_positions.append(position_seconds)
         return self.track
 
     def start_radio(self, track_id, url, source=None):
@@ -512,6 +515,35 @@ class MusicUiHttpTests(unittest.TestCase):
             self.assertEqual(json.loads(response.read()),
                              {"ok": True, "response": "当前没有正在播放的音乐"})
 
+        with urllib.request.urlopen(base + "/api/library", timeout=2) as response:
+            library = json.loads(response.read())
+        self.assertEqual(library["tracks"][0]["title"], "sample.wav")
+        self.assertEqual(library["tracks"][0]["artist"], "小瑞")
+        self.assertEqual(library["tracks"][0]["album"], "测试专辑")
+        self.assertEqual(library["tracks"][0]["folder"], "")
+        self.assertEqual(library["tracks"][0]["size_bytes"], 4096)
+        self.assertEqual(library["tracks"][0]["format"], "WAV")
+        self.assertNotIn("relative_path", library["tracks"][0])
+        self.assertNotIn("private/path", json.dumps(library))
+        with urllib.request.urlopen(base + "/api/music/status", timeout=2) as response:
+            music_status = json.loads(response.read())
+        self.assertTrue(music_status["ok"])
+        self.assertEqual(music_status["queue"]["state"], "stopped")
+        self.assertIsNone(music_status["queue"]["position_seconds"])
+        self.httpd.music_queue = {"track_ids": ["a" * 20], "players": [], "index": 0,
+                                  "session_id": None, "state": "playing", "error": None}
+        with urllib.request.urlopen(base + "/api/music/status", timeout=2) as response:
+            queue_status = json.loads(response.read())["queue"]
+        self.assertEqual(queue_status["current_title"], "sample.wav")
+        self.assertEqual(queue_status["current_artist"], "小瑞")
+        self.assertEqual(queue_status["current_album"], "测试专辑")
+        self.assertEqual(queue_status["duration_seconds"], 1.0)
+        self.assertEqual(queue_status["position_seconds"], 0.55)
+        self.httpd.music_queue["state"] = "completed"
+        with urllib.request.urlopen(base + "/api/music/status", timeout=2) as response:
+            completed = json.loads(response.read())["queue"]
+        self.assertEqual(completed["position_seconds"], completed["duration_seconds"])
+
         with self.assertRaises(urllib.error.HTTPError) as raised:
             urllib.request.urlopen(base + "/api/state", timeout=2)
         self.assertEqual(raised.exception.code, 404)
@@ -601,6 +633,23 @@ class MusicUiHttpTests(unittest.TestCase):
         self.assertEqual(result["volume"], 60)
         self.assertEqual(player["config"]["volume"], {"muted": True, "percent": 60})
 
+    def test_voice_relative_volume_changes_by_fifteen_percentage_points(self):
+        player = self.transport.status["server"]["groups"][0]["clients"][0]
+
+        def post(action):
+            request = urllib.request.Request(self.base + "/api/voice",
+                data=json.dumps({"action": action}).encode(),
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=2) as response:
+                return json.loads(response.read())
+
+        player["config"]["volume"]["percent"] = 50
+        self.assertTrue(post("volume_up")["ok"])
+        self.assertEqual(player["config"]["volume"]["percent"], 65)
+        player["config"]["volume"]["percent"] = 80
+        self.assertTrue(post("volume_down")["ok"])
+        self.assertEqual(player["config"]["volume"]["percent"], 65)
+
     def test_voice_transport_controls_pause_resume_next_previous_stop(self):
         player_id = "aa:bb:cc:dd:ee:01"
 
@@ -629,6 +678,84 @@ class MusicUiHttpTests(unittest.TestCase):
         stopped = post("/api/voice", {"action": "stop"})
         self.assertTrue(stopped["ok"], stopped)
         self.assertEqual(self.httpd.music_queue["state"], "stopped")
+
+    def test_voice_seek_restarts_current_track_at_requested_position(self):
+        player_id = "aa:bb:cc:dd:ee:01"
+
+        def post(path, payload):
+            request = urllib.request.Request(self.base + path,
+                data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=2) as response:
+                return json.loads(response.read())
+
+        started = post("/api", {"op": "queue.play", "track_ids": ["a" * 20],
+                                 "players": [player_id]})
+        self.assertTrue(started["ok"], started)
+        before_session = self.httpd.music_queue["session_id"]
+        result = post("/api/voice", {"action": "seek", "position_seconds": 0.72})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.httpd.library.seek_positions[-1], 0.72)
+        self.assertEqual(self.httpd.music_queue["state"], "playing")
+        self.assertNotEqual(self.httpd.music_queue["session_id"], before_session)
+        self.assertEqual(self.httpd.music_queue["players"], [player_id])
+
+    def test_voice_seek_preserves_paused_state_and_rejects_invalid_positions(self):
+        def post(path, payload):
+            request = urllib.request.Request(self.base + path,
+                data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=2) as response:
+                return json.loads(response.read())
+
+        started = post("/api", {"op": "queue.play", "track_ids": ["a" * 20],
+                                 "players": ["aa:bb:cc:dd:ee:01"]})
+        self.assertTrue(started["ok"], started)
+        paused = post("/api/voice", {"action": "pause"})
+        self.assertTrue(paused["ok"], paused)
+        result = post("/api/voice", {"action": "seek", "position_seconds": 0.8})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.httpd.music_queue["state"], "paused")
+        self.assertEqual(self.httpd.library.seek_positions[-1], 0.8)
+        with self.assertRaises(urllib.error.HTTPError) as invalid:
+            post("/api/voice", {"action": "seek", "position_seconds": 2.0})
+        self.assertEqual(invalid.exception.code, 400)
+        with self.assertRaises(urllib.error.HTTPError) as at_end:
+            post("/api/voice", {"action": "seek", "position_seconds": 1.0})
+        self.assertEqual(at_end.exception.code, 400)
+
+    def test_voice_panel_can_start_indexed_queue_for_previous_and_next(self):
+        def post(action, **extra):
+            request = urllib.request.Request(self.base + "/api/voice",
+                data=json.dumps({"action": action, **extra}).encode(),
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=2) as response:
+                return json.loads(response.read())
+
+        started = post("play_queue", track_ids=["a" * 20] * 3, index=1)
+        self.assertTrue(started["ok"], started)
+        self.assertEqual(self.httpd.music_queue["track_ids"], ["a" * 20] * 3)
+        self.assertEqual(self.httpd.music_queue["index"], 1)
+        self.assertEqual(started["response"], "sample.wav，正在播放（队列 3 首）")
+        self.assertEqual(post("next")["response"], "已切到下一首")
+        self.assertEqual(self.httpd.music_queue["index"], 2)
+        self.assertEqual(post("previous")["response"], "已切到上一首")
+        self.assertEqual(self.httpd.music_queue["index"], 1)
+        self.assertEqual(post("status")["response"], "sample.wav，正在播放（队列 3 首）")
+
+    def test_previous_at_queue_start_restarts_current_track(self):
+        def post(action, **extra):
+            request = urllib.request.Request(self.base + "/api/voice",
+                data=json.dumps({"action": action, **extra}).encode(),
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=2) as response:
+                return json.loads(response.read())
+
+        self.assertTrue(post("play_queue", track_ids=["a" * 20], index=0)["ok"])
+        previous = post("previous")
+        self.assertTrue(previous["ok"], previous)
+        self.assertEqual(previous["response"], "已从头播放当前歌曲")
+        self.assertEqual(self.httpd.music_queue["index"], 0)
     def test_library_endpoint_hides_absolute_and_relative_file_paths(self):
         with urllib.request.urlopen(self.base + "/api/library", timeout=2) as response:
             result = json.loads(response.read())

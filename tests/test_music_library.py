@@ -100,9 +100,48 @@ class MusicLibraryTests(unittest.TestCase):
         self.assertEqual(second["title"], first["title"])
         self.assertEqual(run.call_count, 1)
 
+    def test_catalog_reads_non_wav_duration_from_ffprobe_metadata(self):
+        audio = self.root / "compressed.mp3"
+        audio.write_bytes(b"fake mp3 payload")
+        self.library.ffprobe = "/usr/bin/ffprobe"
+        metadata = {"format": {"duration": "187.6", "tags": {"title": "Compressed"}},
+                    "streams": [{"tags": {"artist": "Artist", "album": "Album"}}]}
+        completed = subprocess.CompletedProcess([], 0, json.dumps(metadata), "")
+        with mock.patch("music_library.subprocess.run", return_value=completed):
+            tracks = self.library.list_tracks()
+        compressed = next(track for track in tracks if track["title"] == "Compressed")
+        self.assertEqual(compressed["duration_seconds"], 187.6)
+        self.assertEqual(compressed["artist"], "Artist")
+        self.assertEqual(compressed["album"], "Album")
+
+    def test_catalog_falls_back_to_ffmpeg_for_non_wav_duration(self):
+        audio = self.root / "fallback.flac"
+        audio.write_bytes(b"fake flac payload")
+        self.library.ffprobe = None
+        result = subprocess.CompletedProcess([], 1, b"", b"Duration: 00:03:07.60, start: 0.0")
+        with mock.patch("music_library.subprocess.run", return_value=result) as run:
+            tracks = self.library.list_tracks()
+        fallback = next(track for track in tracks if track["title"] == "fallback.flac")
+        self.assertEqual(fallback["duration_seconds"], 187.6)
+        run.assert_called_once()
+
     def test_track_ids_do_not_accept_paths(self):
         with self.assertRaises(MusicLibraryError):
             self.library.get_track("../secret.wav")
+
+    def test_start_seeks_before_opening_pcm_fifo_and_tracks_media_position(self):
+        track = self.library.list_tracks()[0]
+        self.library.start(track["id"], position_seconds=0.5)
+        _process, command, _kwargs = self.processes[-1]
+        self.assertLess(command.index("-ss"), command.index("-i"))
+        self.assertEqual(command[command.index("-ss") + 1], "0.500")
+        self.assertEqual(self.library.position(track["id"]), 0.5)
+
+    def test_start_rejects_seek_positions_outside_track(self):
+        track = self.library.list_tracks()[0]
+        for position in (-0.1, 1.0, 1.1, float("nan")):
+            with self.subTest(position=position), self.assertRaises(MusicLibraryError):
+                self.library.start(track["id"], position_seconds=position)
 
     def test_import_upload_saves_valid_audio_under_private_upload_directory(self):
         payload = self.wav.read_bytes()

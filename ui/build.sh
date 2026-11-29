@@ -91,6 +91,7 @@ cp "$lvgl_library" "$build/lib/liblvgl.so"
     -I"$build/include" -I"$lvgl_root/include" -I"$lvgl_root/include/lvgl" \
     -I"$directory" "${flags[@]}" \
     "$directory/main.c" "$directory/wayland_port.c" "$directory/ui_client.c" \
+    "$directory/beat_client.c" "$directory/music_client.c" \
     "$build/xdg-shell-protocol.c" -L"$build/lib" -llvgl "$wayland_library" \
     -Wl,-rpath,'$ORIGIN/lib' -lm -lrt -lpthread -o "$build/xiaorui_ui"
 printf 'Built: %s\n' "$build/xiaorui_ui"
