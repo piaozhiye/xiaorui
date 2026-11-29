@@ -3,6 +3,210 @@
 #undef main
 
 #include <assert.h>
+#include <arpa/inet.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+static int delayed_seek_listener;
+
+static void *delayed_seek_server(void *unused) {
+    (void)unused;
+    int client = accept(delayed_seek_listener, NULL, NULL);
+    assert(client >= 0);
+    char request[1024];
+    assert(recv(client, request, sizeof(request) - 1, 0) > 0);
+    struct timespec delay = {.tv_sec = 0, .tv_nsec = 500000000};
+    nanosleep(&delay, NULL);
+    const char body[] = "{\"ok\":true,\"response\":\"已定位到所选位置\"}";
+    char response[512];
+    int length = snprintf(response, sizeof(response),
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+        "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
+        strlen(body), body);
+    assert(length > 0 && (size_t)length < sizeof(response));
+    assert(send(client, response, (size_t)length, 0) == length);
+    close(client);
+
+    client = accept(delayed_seek_listener, NULL, NULL);
+    assert(client >= 0);
+    assert(recv(client, request, sizeof(request) - 1, 0) > 0);
+    const char status_body[] = "{\"ok\":true,\"queue\":{"
+        "\"state\":\"playing\",\"current_title\":\"晨光\","
+        "\"current_artist\":\"小瑞\",\"current_album\":\"清晨\","
+        "\"position_seconds\":75,\"duration_seconds\":125.5,"
+        "\"index\":1,\"queue_size\":2}}";
+    length = snprintf(response, sizeof(response),
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+        "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
+        strlen(status_body), status_body);
+    assert(length > 0 && (size_t)length < sizeof(response));
+    assert(send(client, response, (size_t)length, 0) == length);
+    close(client);
+    return NULL;
+}
+
+static void *seek_timeout_server(void *unused) {
+    (void)unused;
+    int client = accept(delayed_seek_listener, NULL, NULL);
+    assert(client >= 0);
+    char request[1024];
+    assert(recv(client, request, sizeof(request) - 1, 0) > 0);
+    struct timespec delay = {.tv_sec = 5, .tv_nsec = 300000000};
+    nanosleep(&delay, NULL);
+    close(client);
+
+    client = accept(delayed_seek_listener, NULL, NULL);
+    assert(client >= 0);
+    assert(recv(client, request, sizeof(request) - 1, 0) > 0);
+    const char status_body[] = "{\"ok\":true,\"queue\":{"
+        "\"state\":\"playing\",\"current_title\":\"晨光\","
+        "\"current_artist\":\"小瑞\",\"current_album\":\"清晨\","
+        "\"position_seconds\":38,\"duration_seconds\":125.5,"
+        "\"index\":0,\"queue_size\":2}}";
+    char response[512];
+    int length = snprintf(response, sizeof(response),
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+        "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
+        strlen(status_body), status_body);
+    assert(length > 0 && (size_t)length < sizeof(response));
+    assert(send(client, response, (size_t)length, 0) == length);
+    close(client);
+    return NULL;
+}
+
+static uint64_t elapsed_ms(struct timespec start, struct timespec end) {
+    return (uint64_t)(end.tv_sec - start.tv_sec) * 1000 +
+           (uint64_t)(end.tv_nsec - start.tv_nsec) / 1000000;
+}
+
+static void test_music_seek_event_is_nonblocking(void) {
+    delayed_seek_listener = socket(AF_INET, SOCK_STREAM, 0);
+    assert(delayed_seek_listener >= 0);
+    struct sockaddr_in address = {.sin_family = AF_INET,
+        .sin_addr.s_addr = htonl(INADDR_LOOPBACK), .sin_port = 0};
+    assert(bind(delayed_seek_listener, (struct sockaddr *)&address, sizeof(address)) == 0);
+    assert(listen(delayed_seek_listener, 1) == 0);
+    socklen_t address_length = sizeof(address);
+    assert(getsockname(delayed_seek_listener, (struct sockaddr *)&address,
+                       &address_length) == 0);
+    char port[16];
+    snprintf(port, sizeof(port), "%u", ntohs(address.sin_port));
+    assert(setenv("XR_MUSIC_CONTROL_PORT", port, 1) == 0);
+    pthread_t server;
+    assert(pthread_create(&server, NULL, delayed_seek_server, NULL) == 0);
+
+    set_music_controls(true, true);
+    lv_slider_set_value(music_progress_bar, 600, LV_ANIM_OFF);
+    lv_event_send(music_progress_bar, LV_EVENT_PRESSED, NULL);
+    lv_event_send(music_progress_bar, LV_EVENT_VALUE_CHANGED, NULL);
+    struct timespec start, end;
+    assert(clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+    lv_event_send(music_progress_bar, LV_EVENT_RELEASED, NULL);
+    assert(clock_gettime(CLOCK_MONOTONIC, &end) == 0);
+    assert(elapsed_ms(start, end) < 150);
+    assert(music_seek_is_pending());
+    assert(lv_obj_has_state(music_progress_bar, LV_STATE_DISABLED));
+    assert(lv_obj_has_state(music_previous_button, LV_STATE_DISABLED));
+    assert(lv_obj_has_state(music_next_button, LV_STATE_DISABLED));
+    assert(lv_obj_has_state(music_toggle_button, LV_STATE_DISABLED));
+    assert(lv_obj_has_state(music_library_return_button, LV_STATE_DISABLED));
+    assert(lv_obj_has_state(navigation_items[1], LV_STATE_DISABLED));
+    assert(strstr(lv_label_get_text(music_status_label), "定位") != NULL);
+    lv_event_send(music_progress_bar, LV_EVENT_RELEASED, NULL);
+    assert(music_seek_is_pending());
+    xr_music_status_t timeline = {.state = "playing", .title = "晨光",
+        .position_seconds = 65.5, .duration_seconds = 125.5,
+        .has_position = 1, .has_duration = 1};
+    set_music_timeline(&timeline);
+    assert(lv_obj_has_state(music_progress_bar, LV_STATE_DISABLED));
+    for (int attempt = 0; attempt < 100 && music_seek_is_pending(); ++attempt) {
+        struct timespec tick = {.tv_sec = 0, .tv_nsec = 10000000};
+        nanosleep(&tick, NULL);
+        music_seek_apply_completion();
+    }
+    assert(!music_seek_is_pending());
+    assert(!lv_obj_has_state(music_progress_bar, LV_STATE_DISABLED));
+    assert(!strcmp(lv_label_get_text(music_status_label), "已定位到所选位置"));
+    assert(!strcmp(lv_label_get_text(music_elapsed_label), "1:15"));
+    assert(lv_slider_get_value(music_progress_bar) == 598);
+    assert(strstr(current_music_status, "晨光") != NULL);
+    assert(!lv_obj_has_state(music_previous_button, LV_STATE_DISABLED));
+    assert(lv_obj_has_state(music_next_button, LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(music_toggle_button, LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(music_library_return_button, LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(navigation_items[1], LV_STATE_DISABLED));
+    assert(pthread_join(server, NULL) == 0);
+    close(delayed_seek_listener);
+    delayed_seek_listener = socket(AF_INET, SOCK_STREAM, 0);
+    assert(delayed_seek_listener >= 0);
+    address.sin_port = 0;
+    assert(bind(delayed_seek_listener, (struct sockaddr *)&address, sizeof(address)) == 0);
+    address_length = sizeof(address);
+    assert(getsockname(delayed_seek_listener, (struct sockaddr *)&address,
+                       &address_length) == 0);
+    snprintf(port, sizeof(port), "%u", ntohs(address.sin_port));
+    assert(setenv("XR_MUSIC_CONTROL_PORT", port, 1) == 0);
+    assert(lv_slider_get_value(music_progress_bar) == 598);
+    lv_slider_set_value(music_progress_bar, 598, LV_ANIM_OFF);
+    lv_event_send(music_progress_bar, LV_EVENT_PRESSED, NULL);
+    lv_slider_set_value(music_progress_bar, 400, LV_ANIM_OFF);
+    lv_event_send(music_progress_bar, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_event_send(music_progress_bar, LV_EVENT_RELEASED, NULL);
+    for (int attempt = 0; attempt < 100 && music_seek_is_pending(); ++attempt) {
+        struct timespec tick = {.tv_sec = 0, .tv_nsec = 10000000};
+        nanosleep(&tick, NULL);
+        music_seek_apply_completion();
+    }
+    assert(!music_seek_is_pending());
+    assert(music_seek_uncertain);
+    assert(lv_obj_has_state(music_progress_bar, LV_STATE_DISABLED));
+    assert(lv_slider_get_value(music_progress_bar) == 400);
+    assert(lv_obj_has_state(music_next_button, LV_STATE_DISABLED));
+    assert(strstr(lv_label_get_text(music_status_label), "确认") != NULL);
+    /* Clear the unresolved state here to isolate the following timeout case. */
+    music_seek_uncertain = false;
+    music_seek_set_busy_controls(false, false);
+    lv_obj_clear_state(music_progress_bar, LV_STATE_DISABLED);
+    close(delayed_seek_listener);
+
+    delayed_seek_listener = socket(AF_INET, SOCK_STREAM, 0);
+    assert(delayed_seek_listener >= 0);
+    address.sin_port = 0;
+    assert(bind(delayed_seek_listener, (struct sockaddr *)&address, sizeof(address)) == 0);
+    address_length = sizeof(address);
+    assert(getsockname(delayed_seek_listener, (struct sockaddr *)&address,
+                       &address_length) == 0);
+    assert(listen(delayed_seek_listener, 1) == 0);
+    snprintf(port, sizeof(port), "%u", ntohs(address.sin_port));
+    assert(setenv("XR_MUSIC_CONTROL_PORT", port, 1) == 0);
+    assert(pthread_create(&server, NULL, seek_timeout_server, NULL) == 0);
+    lv_event_send(music_progress_bar, LV_EVENT_PRESSED, NULL);
+    lv_slider_set_value(music_progress_bar, 300, LV_ANIM_OFF);
+    lv_event_send(music_progress_bar, LV_EVENT_VALUE_CHANGED, NULL);
+    assert(clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+    lv_event_send(music_progress_bar, LV_EVENT_RELEASED, NULL);
+    assert(clock_gettime(CLOCK_MONOTONIC, &end) == 0);
+    assert(elapsed_ms(start, end) < 150);
+    assert(music_seek_is_pending());
+    assert(lv_obj_has_state(music_progress_bar, LV_STATE_DISABLED));
+    for (int attempt = 0; attempt < 600 && music_seek_is_pending(); ++attempt) {
+        struct timespec tick = {.tv_sec = 0, .tv_nsec = 10000000};
+        nanosleep(&tick, NULL);
+        music_seek_apply_completion();
+    }
+    assert(!music_seek_is_pending());
+    assert(!music_seek_uncertain);
+    assert(!lv_obj_has_state(music_progress_bar, LV_STATE_DISABLED));
+    assert(lv_slider_get_value(music_progress_bar) == 303);
+    assert(!strcmp(lv_label_get_text(music_elapsed_label), "0:38"));
+    assert(strstr(lv_label_get_text(music_status_label), "实际播放状态") != NULL);
+    assert(!lv_obj_has_state(music_next_button, LV_STATE_DISABLED));
+    assert(pthread_join(server, NULL) == 0);
+    close(delayed_seek_listener);
+    assert(unsetenv("XR_MUSIC_CONTROL_PORT") == 0);
+}
 
 static void test_answer_scroll(void) {
     const char *font_path = getenv("XR_UI_TEST_FONT");
@@ -142,6 +346,14 @@ static void test_native_music_page(void) {
     assert(!strcmp(lv_label_get_text(music_elapsed_label), "1:05"));
     assert(!strcmp(lv_label_get_text(music_duration_label), "2:05"));
     assert(lv_slider_get_value(music_progress_bar) == 522);
+    assert(!lv_obj_has_state(music_progress_bar, LV_STATE_DISABLED));
+    test_music_seek_event_is_nonblocking();
+    xr_music_status_t completed = {.state = "completed", .title = "晨光",
+        .position_seconds = 125.5, .duration_seconds = 125.5,
+        .has_position = 1, .has_duration = 1};
+    apply_music_status_to_ui(&completed);
+    assert(lv_obj_has_state(music_progress_bar, LV_STATE_DISABLED));
+    apply_music_status_to_ui(&now_playing);
     assert(!lv_obj_has_state(music_progress_bar, LV_STATE_DISABLED));
     assert(!strcmp(lv_label_get_text(music_subtitle_label), "小瑞  ·  清晨"));
     now_playing.has_position = 0;

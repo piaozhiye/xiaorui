@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <math.h>
+#include <pthread.h>
 #include <lvgl/src/widgets/lv_arc.h>
 
 #include <lvgl/src/extra/libs/freetype/lv_freetype.h>
@@ -55,11 +56,24 @@ static lv_obj_t *music_duration_label;
 static lv_obj_t *music_progress_bar;
 static bool music_seek_dragging;
 static double music_seek_duration;
+static pthread_mutex_t music_seek_mutex = PTHREAD_MUTEX_INITIALIZER;
+static bool music_seek_pending;
+static bool music_seek_uncertain;
+static bool music_seek_completed;
+static bool music_seek_has_status;
+static int music_seek_result;
+static int music_seek_origin_slider_value;
+static bool music_seek_saved_controls[4];
+static bool music_seek_saved_library_navigation;
+static bool music_seek_saved_return_disabled;
+static char music_seek_response[XR_MUSIC_TEXT_CAP];
+static xr_music_status_t music_seek_status;
 static lv_obj_t *music_volume_label;
 static lv_obj_t *music_volume_slider;
 static lv_obj_t *music_previous_button;
 static lv_obj_t *music_next_button;
 static lv_obj_t *music_toggle_button;
+static lv_obj_t *music_library_return_button;
 #define XR_MUSIC_VIS_BARS 64
 #define XR_MUSIC_WAVE_LINES 48
 static lv_obj_t *music_visualizer_bars[XR_MUSIC_VIS_BARS];
@@ -456,6 +470,69 @@ static void format_music_time(double seconds, char *text, size_t capacity) {
         snprintf(text, capacity, "%lu:%02lu", whole / 60, remainder);
 }
 
+static bool music_seek_is_pending(void) {
+    pthread_mutex_lock(&music_seek_mutex);
+    bool pending = music_seek_pending;
+    pthread_mutex_unlock(&music_seek_mutex);
+    return pending;
+}
+
+static bool music_seek_is_busy(void) {
+    pthread_mutex_lock(&music_seek_mutex);
+    bool busy = music_seek_pending || music_seek_uncertain;
+    pthread_mutex_unlock(&music_seek_mutex);
+    return busy;
+}
+
+static void music_seek_set_busy_controls(bool busy, bool restore_transport) {
+    lv_obj_t *controls[] = {music_previous_button, music_next_button,
+                            music_toggle_button, music_volume_slider};
+    if (busy) {
+        for (size_t index = 0; index < sizeof(controls) / sizeof(controls[0]); ++index) {
+            music_seek_saved_controls[index] = controls[index] &&
+                lv_obj_has_state(controls[index], LV_STATE_DISABLED);
+            if (controls[index]) lv_obj_add_state(controls[index], LV_STATE_DISABLED);
+        }
+        music_seek_saved_library_navigation = navigation_items[1] &&
+            lv_obj_has_state(navigation_items[1], LV_STATE_DISABLED);
+        if (navigation_items[1])
+            lv_obj_add_state(navigation_items[1], LV_STATE_DISABLED);
+        if (music_library_return_button) {
+            music_seek_saved_return_disabled =
+                lv_obj_has_state(music_library_return_button, LV_STATE_DISABLED);
+            lv_obj_add_state(music_library_return_button, LV_STATE_DISABLED);
+        }
+        return;
+    }
+    if (navigation_items[1]) {
+        if (music_seek_saved_library_navigation)
+            lv_obj_add_state(navigation_items[1], LV_STATE_DISABLED);
+        else
+            lv_obj_clear_state(navigation_items[1], LV_STATE_DISABLED);
+    }
+    if (music_library_return_button) {
+        if (music_seek_saved_return_disabled)
+            lv_obj_add_state(music_library_return_button, LV_STATE_DISABLED);
+        else
+            lv_obj_clear_state(music_library_return_button, LV_STATE_DISABLED);
+    }
+    if (music_volume_slider) {
+        if (music_seek_saved_controls[3])
+            lv_obj_add_state(music_volume_slider, LV_STATE_DISABLED);
+        else
+            lv_obj_clear_state(music_volume_slider, LV_STATE_DISABLED);
+    }
+    if (restore_transport) {
+        for (size_t index = 0; index < 3; ++index) {
+            if (!controls[index]) continue;
+            if (music_seek_saved_controls[index])
+                lv_obj_add_state(controls[index], LV_STATE_DISABLED);
+            else
+                lv_obj_clear_state(controls[index], LV_STATE_DISABLED);
+        }
+    }
+}
+
 static void set_music_timeline(const xr_music_status_t *status) {
     if (!status) return;
     if (!status->title[0] || strcmp(status->state, "stopped") == 0) {
@@ -487,7 +564,9 @@ static void set_music_timeline(const xr_music_status_t *status) {
         }
         if (!music_seek_dragging)
             lv_slider_set_value(music_progress_bar, value, LV_ANIM_OFF);
-        if (status->has_duration && status->duration_seconds > 0.0 &&
+        if (music_seek_is_busy()) {
+            lv_obj_add_state(music_progress_bar, LV_STATE_DISABLED);
+        } else if (status->has_duration && status->duration_seconds > 0.0 &&
             (strcmp(status->state, "playing") == 0 ||
              strcmp(status->state, "paused") == 0))
             lv_obj_clear_state(music_progress_bar, LV_STATE_DISABLED);
@@ -505,49 +584,63 @@ static void set_music_timeline(const xr_music_status_t *status) {
     }
 }
 
-static int refresh_music_status_from_service(void) {
-    xr_music_status_t status;
-    if (xr_music_client_status(&status) < 0) return -1;
+static void apply_music_status_to_ui(const xr_music_status_t *status) {
+    if (!status) return;
     char response[XR_MUSIC_TEXT_CAP];
-    const char *state_text = strcmp(status.state, "paused") == 0 ? "已暂停" :
-        strcmp(status.state, "starting") == 0 ? "正在启动" :
-        strcmp(status.state, "completed") == 0 ? "播放完成" :
-        strcmp(status.state, "error") == 0 ? "播放失败" : "正在播放";
-    if (!status.title[0] || strcmp(status.state, "stopped") == 0) {
+    const char *state_text = strcmp(status->state, "paused") == 0 ? "已暂停" :
+        strcmp(status->state, "starting") == 0 ? "正在启动" :
+        strcmp(status->state, "completed") == 0 ? "播放完成" :
+        strcmp(status->state, "error") == 0 ? "播放失败" : "正在播放";
+    if (!status->title[0] || strcmp(status->state, "stopped") == 0) {
         snprintf(response, sizeof(response), "当前没有正在播放的音乐");
-    } else if (strcmp(status.state, "error") == 0) {
-        snprintf(response, sizeof(response), "%.180s，播放失败", status.title);
-    } else if (status.queue_size > 1) {
+    } else if (strcmp(status->state, "error") == 0) {
+        snprintf(response, sizeof(response), "%.180s，播放失败", status->title);
+    } else if (status->queue_size > 1) {
         snprintf(response, sizeof(response), "%.170s，%s（队列 %d 首）",
-                 status.title, state_text, status.queue_size);
+                 status->title, state_text, status->queue_size);
     } else {
-        snprintf(response, sizeof(response), "%.210s，%s", status.title, state_text);
+        snprintf(response, sizeof(response), "%.210s，%s", status->title, state_text);
     }
     snprintf(current_music_status, sizeof(current_music_status), "%s", response);
     set_music_session_display(response, true);
-    set_music_timeline(&status);
-    if (music_status_label && strcmp(status.state, "error") == 0 && status.error[0])
-        lv_label_set_text(music_status_label, status.error);
+    set_music_timeline(status);
+    if (music_status_label && strcmp(status->state, "error") == 0 && status->error[0])
+        lv_label_set_text(music_status_label, status->error);
     if (music_previous_button)
         lv_obj_clear_state(music_previous_button, LV_STATE_DISABLED);
     if (music_next_button) {
-        if (status.queue_size > 0 && status.queue_index + 1 < status.queue_size &&
-            (strcmp(status.state, "playing") == 0 || strcmp(status.state, "paused") == 0))
+        if (status->queue_size > 0 && status->queue_index + 1 < status->queue_size &&
+            (strcmp(status->state, "playing") == 0 || strcmp(status->state, "paused") == 0))
             lv_obj_clear_state(music_next_button, LV_STATE_DISABLED);
         else
             lv_obj_add_state(music_next_button, LV_STATE_DISABLED);
     }
     if (music_play_caption) {
         lv_label_set_text(music_play_caption,
-            strcmp(status.state, "paused") == 0 ? "继续" :
-            strcmp(status.state, "playing") == 0 ? "暂停" :
-            strcmp(status.state, "starting") == 0 ? "准备中…" :
-            strcmp(status.state, "completed") == 0 ? "已完成" :
-            strcmp(status.state, "error") == 0 ? "播放异常" : "暂无曲目");
-        if (strcmp(status.state, "completed") == 0 || strcmp(status.state, "error") == 0)
+            strcmp(status->state, "paused") == 0 ? "继续" :
+            strcmp(status->state, "playing") == 0 ? "暂停" :
+            strcmp(status->state, "starting") == 0 ? "准备中…" :
+            strcmp(status->state, "completed") == 0 ? "已完成" :
+            strcmp(status->state, "error") == 0 ? "播放异常" : "暂无曲目");
+        if (strcmp(status->state, "completed") == 0 || strcmp(status->state, "error") == 0)
             lv_obj_add_state(music_toggle_button, LV_STATE_DISABLED);
-        else if (status.title[0])
+        else if (status->title[0])
             lv_obj_clear_state(music_toggle_button, LV_STATE_DISABLED);
+    }
+}
+
+static int refresh_music_status_from_service(void) {
+    xr_music_status_t status;
+    if (xr_music_client_status(&status) < 0) return -1;
+    pthread_mutex_lock(&music_seek_mutex);
+    bool resolving_seek = music_seek_uncertain;
+    if (resolving_seek) music_seek_uncertain = false;
+    pthread_mutex_unlock(&music_seek_mutex);
+    apply_music_status_to_ui(&status);
+    if (resolving_seek) {
+        music_seek_set_busy_controls(false, false);
+        if (music_status_label)
+            lv_label_set_text(music_status_label, "播放状态已同步");
     }
     return 0;
 }
@@ -763,6 +856,7 @@ static void show_music_player(lv_event_t *event) {
 }
 
 static void play_library_track(lv_event_t *event) {
+    if (music_seek_is_busy()) return;
     xr_music_track_t *track = lv_event_get_user_data(event);
     if (!track || track < music_tracks || track >= music_tracks + music_track_count)
         return;
@@ -791,7 +885,7 @@ static void play_library_track(lv_event_t *event) {
 
 static void open_music_library(lv_event_t *event) {
     (void)event;
-    if (!music_library_page) return;
+    if (!music_library_page || music_seek_is_busy()) return;
     music_visible = true;
     set_active_navigation(1);
     settings_visible = false;
@@ -891,6 +985,7 @@ static void open_music_library(lv_event_t *event) {
 }
 
 static void music_action(const char *action, int value) {
+    if (music_seek_is_busy()) return;
     char response[XR_MUSIC_TEXT_CAP];
     if (xr_music_client_request(action, value, response, sizeof(response)) == 0) {
         bool track_was_loaded = music_response_has_track(current_music_status);
@@ -1010,6 +1105,94 @@ static int music_seek_target_seconds(double duration, int slider_value) {
     return target;
 }
 
+typedef struct {
+    int target;
+} music_seek_job_t;
+
+static void *music_seek_worker(void *argument) {
+    music_seek_job_t *job = argument;
+    char response[XR_MUSIC_TEXT_CAP] = {0};
+    int result = xr_music_client_request("seek", job->target, response,
+                                         sizeof(response));
+    xr_music_status_t status = {0};
+    bool has_status = xr_music_client_status(&status) == 0;
+    pthread_mutex_lock(&music_seek_mutex);
+    music_seek_result = result;
+    music_seek_has_status = has_status;
+    if (has_status) music_seek_status = status;
+    snprintf(music_seek_response, sizeof(music_seek_response), "%s",
+             response[0] ? response : "定位失败，请稍后重试");
+    music_seek_completed = true;
+    pthread_mutex_unlock(&music_seek_mutex);
+    free(job);
+    return NULL;
+}
+
+static int music_seek_start_async(int target) {
+    music_seek_job_t *job = malloc(sizeof(*job));
+    if (!job) return -1;
+    job->target = target;
+    pthread_mutex_lock(&music_seek_mutex);
+    if (music_seek_pending) {
+        pthread_mutex_unlock(&music_seek_mutex);
+        free(job);
+        return 1;
+    }
+    music_seek_pending = true;
+    music_seek_uncertain = false;
+    music_seek_completed = false;
+    music_seek_has_status = false;
+    pthread_mutex_unlock(&music_seek_mutex);
+
+    pthread_t worker;
+    int result = pthread_create(&worker, NULL, music_seek_worker, job);
+    if (result != 0) {
+        pthread_mutex_lock(&music_seek_mutex);
+        music_seek_pending = false;
+        pthread_mutex_unlock(&music_seek_mutex);
+        free(job);
+        return -1;
+    }
+    (void)pthread_detach(worker);
+    music_seek_set_busy_controls(true, false);
+    if (music_progress_bar)
+        lv_obj_add_state(music_progress_bar, LV_STATE_DISABLED);
+    if (music_status_label)
+        lv_label_set_text(music_status_label, "正在定位到所选位置…");
+    return 0;
+}
+
+static void music_seek_apply_completion(void) {
+    pthread_mutex_lock(&music_seek_mutex);
+    if (!music_seek_completed) {
+        pthread_mutex_unlock(&music_seek_mutex);
+        return;
+    }
+    int result = music_seek_result;
+    bool has_status = music_seek_has_status;
+    xr_music_status_t status = music_seek_status;
+    char response[XR_MUSIC_TEXT_CAP];
+    snprintf(response, sizeof(response), "%s", music_seek_response);
+    music_seek_completed = false;
+    music_seek_pending = false;
+    music_seek_uncertain = !has_status;
+    pthread_mutex_unlock(&music_seek_mutex);
+
+    music_seek_dragging = false;
+    if (has_status) {
+        apply_music_status_to_ui(&status);
+        set_music_library_connection(true);
+        music_seek_set_busy_controls(false, false);
+        if (music_status_label)
+            lv_label_set_text(music_status_label, result == 0 ? response :
+                "定位响应未确认，已按实际播放状态校准");
+    } else if (music_status_label) {
+        lv_label_set_text(music_status_label,
+                          "定位结果未确认，正在等待播放状态…");
+    }
+    last_music_poll_ms = monotonic_ms();
+}
+
 static void music_seek_preview(lv_event_t *event) {
     (void)event;
     if (!music_progress_bar || music_seek_duration <= 0.0) return;
@@ -1024,6 +1207,8 @@ static void music_seek_event(lv_event_t *event) {
     lv_event_code_t code = lv_event_get_code(event);
     if (code == LV_EVENT_PRESSED) {
         music_seek_dragging = true;
+        music_seek_origin_slider_value = music_progress_bar
+            ? lv_slider_get_value(music_progress_bar) : 0;
         return;
     }
     if (code == LV_EVENT_VALUE_CHANGED) {
@@ -1033,9 +1218,21 @@ static void music_seek_event(lv_event_t *event) {
     if (code != LV_EVENT_RELEASED) return;
     music_seek_dragging = false;
     if (!music_progress_bar || music_seek_duration <= 0.0 ||
-        lv_obj_has_state(music_progress_bar, LV_STATE_DISABLED)) return;
-    music_action("seek", music_seek_target_seconds(
-        music_seek_duration, lv_slider_get_value(music_progress_bar)));
+        lv_obj_has_state(music_progress_bar, LV_STATE_DISABLED) ||
+        music_seek_is_busy()) return;
+    int target = music_seek_target_seconds(music_seek_duration,
+                                           lv_slider_get_value(music_progress_bar));
+    if (music_seek_start_async(target) < 0) {
+        lv_slider_set_value(music_progress_bar, music_seek_origin_slider_value,
+                            LV_ANIM_OFF);
+        char elapsed[32];
+        format_music_time(music_seek_target_seconds(music_seek_duration,
+                                                     music_seek_origin_slider_value),
+                          elapsed, sizeof(elapsed));
+        if (music_elapsed_label) lv_label_set_text(music_elapsed_label, elapsed);
+        if (music_status_label)
+            lv_label_set_text(music_status_label, "无法启动定位任务，请重试");
+    }
 }
 
 static lv_obj_t *button(lv_obj_t *parent, const char *text, int position_x, int position_y,
@@ -1458,7 +1655,8 @@ static void build_music_page(lv_obj_t *screen) {
     music_page = panel(screen, 0, 185, 1080, 1450, 0x101625, 0);
     lv_obj_add_flag(music_page, LV_OBJ_FLAG_HIDDEN);
     label(music_page, "正在播放", 64, 30, 650, large_font.font, 0xf2f0e8);
-    button(music_page, "返回曲库", 820, 18, 196, open_music_library, NULL);
+    music_library_return_button = button(music_page, "返回曲库", 820, 18,
+                                         196, open_music_library, NULL);
     music_status_label = label(music_page, "正在连接本机音乐服务…", 68, 108,
                                700, body_font.font, 0x8fe3c3);
     music_tempo_pill = panel(music_page, 814, 112, 194, 48,
@@ -1687,6 +1885,7 @@ static void build_music_library_page(lv_obj_t *screen) {
 }
 
 static void refresh_music(uint64_t now_ms) {
+    music_seek_apply_completion();
     if (!music_visible)
         return;
     if (beat_client.fd < 0 && now_ms - last_beat_retry_ms >= 1000) {
@@ -1713,7 +1912,7 @@ static void refresh_music(uint64_t now_ms) {
         update_music_visualizer(NULL, 0, false);
         update_music_center(NULL, false, now_ms);
     }
-    if (now_ms - last_music_poll_ms >= 1800) {
+    if (!music_seek_is_pending() && now_ms - last_music_poll_ms >= 1800) {
         last_music_poll_ms = now_ms;
         if (refresh_music_status_from_service() == 0) {
             set_music_library_connection(true);
@@ -1731,6 +1930,10 @@ static void refresh_music(uint64_t now_ms) {
                         lv_color_hex(current ? 0x9b8058 : 0x344357), 0);
                 }
             }
+        } else if (music_seek_is_busy()) {
+            if (music_status_label)
+                lv_label_set_text(music_status_label,
+                                  "定位结果未确认，正在等待播放状态…");
         } else {
             current_music_status[0] = '\0';
             set_music_session_display(NULL, false);
