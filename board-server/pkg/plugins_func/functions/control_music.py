@@ -8,7 +8,7 @@ control_music_function_desc = {
     "type": "function",
     "function": {
         "name": "control_music",
-        "description": "控制小瑞音乐播放器。启用 Music Assistant 时，播放指定歌曲会在 MA 已配置的音乐源（如 QQ 音乐）中搜索，并通过 Snapcast 播放；也可暂停、继续、停止、切换歌曲、查询状态和调整音量。",
+        "description": "控制小瑞音乐播放器。当前有 QQ 音乐 QPlay 投放时，可暂停、继续、停止、查询状态和调整音量；QPlay 切歌需在手机 QQ 音乐操作。启用 Music Assistant 时，可在已配置的音乐源（如 QQ 音乐）搜索歌曲并通过 Snapcast 播放，也可控制队列和音量。",
         "parameters": {
             "type": "object",
             "properties": {

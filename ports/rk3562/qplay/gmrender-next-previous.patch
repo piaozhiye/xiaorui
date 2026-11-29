@@ -1,0 +1,218 @@
+diff --git a/src/upnp_device.c b/src/upnp_device.c
+index a12abb8..31fdd75 100644
+--- a/src/upnp_device.c
++++ b/src/upnp_device.c
+@@ -119,7 +119,7 @@ void upnp_set_error(struct action_event *event, int error_code,
+ 	va_end(ap);
+ 
+ 	UpnpActionRequest_set_ActionResult(event->request, NULL);
+-	UpnpActionRequest_set_ErrCode(event->request, UPNP_SOAP_E_ACTION_FAILED);
++	UpnpActionRequest_set_ErrCode(event->request, error_code);
+ 	UpnpString *errStr = UpnpString_new();
+ 	UpnpString_set_String(errStr, buffer);
+ 	UpnpActionRequest_set_ErrStr(event->request, errStr);
+diff --git a/src/upnp_transport.c b/src/upnp_transport.c
+index 558ff5e..100b7ae 100644
+--- a/src/upnp_transport.c
++++ b/src/upnp_transport.c
+@@ -70,10 +70,10 @@ enum {
+ 	TRANSPORT_CMD_SETAVTRANSPORTURI,
+ 	TRANSPORT_CMD_STOP,
+ 	TRANSPORT_CMD_SETNEXTAVTRANSPORTURI,
++	TRANSPORT_CMD_NEXT,
++	TRANSPORT_CMD_PREVIOUS,
+ 
+ 	// Not implemented
+-	//TRANSPORT_CMD_NEXT,
+-	//TRANSPORT_CMD_PREVIOUS,
+ 	//TRANSPORT_CMD_SETPLAYMODE,
+ 	//TRANSPORT_CMD_RECORD,
+ 	//TRANSPORT_CMD_SETRECORDQUALITYMODE,
+@@ -351,14 +351,14 @@ static struct argument arguments_seek[] = {
+         { "Target", PARAM_DIR_IN, TRANSPORT_VAR_AAT_SEEK_TARGET },
+ 	{ NULL }
+ };
+-//static struct argument arguments_next[] = {
+-//        { "InstanceID", PARAM_DIR_IN, TRANSPORT_VAR_AAT_INSTANCE_ID },
+-//	{ NULL }
+-//};
+-//static struct argument arguments_previous[] = {
+-//        { "InstanceID", PARAM_DIR_IN, TRANSPORT_VAR_AAT_INSTANCE_ID },
+-//	{ NULL }
+-//};
++static struct argument arguments_next[] = {
++        { "InstanceID", PARAM_DIR_IN, TRANSPORT_VAR_AAT_INSTANCE_ID },
++	{ NULL }
++};
++static struct argument arguments_previous[] = {
++        { "InstanceID", PARAM_DIR_IN, TRANSPORT_VAR_AAT_INSTANCE_ID },
++	{ NULL }
++};
+ //static struct argument arguments_setplaymode[] = {
+ //        { "InstanceID", PARAM_DIR_IN, TRANSPORT_VAR_AAT_INSTANCE_ID },
+ //        { "NewPlayMode", PARAM_DIR_IN, TRANSPORT_VAR_CUR_PLAY_MODE },
+@@ -390,10 +390,10 @@ static struct argument *argument_list[] = {
+ 	[TRANSPORT_CMD_STOP] =                      arguments_stop,
+ 
+ 	[TRANSPORT_CMD_SETNEXTAVTRANSPORTURI] =     arguments_setnextavtransporturi,
++	[TRANSPORT_CMD_NEXT] = arguments_next,
++	[TRANSPORT_CMD_PREVIOUS] = arguments_previous,
+ 
+ 	//[TRANSPORT_CMD_RECORD] =                    arguments_record,
+-	//[TRANSPORT_CMD_NEXT] =                      arguments_next,
+-	//[TRANSPORT_CMD_PREVIOUS] =                  arguments_previous,
+ 	//[TRANSPORT_CMD_SETPLAYMODE] =               arguments_setplaymode,
+ 	//[TRANSPORT_CMD_SETRECORDQUALITYMODE] =      arguments_setrecordqualitymode,
+ 	[TRANSPORT_CMD_COUNT] =	NULL
+@@ -403,6 +403,9 @@ static struct argument *argument_list[] = {
+ // Our 'instance' variables.
+ static enum transport_state transport_state_ = TRANSPORT_STOPPED;
+ static variable_container_t *state_variables_ = NULL;
++static char *previous_uri_ = NULL;
++static char *previous_meta_ = NULL;
++static void inform_play_transition_from_output(enum PlayFeedback fb);
+ 
+ /* protects transport_values, and service-specific state */
+ 
+@@ -562,6 +565,10 @@ static int set_avtransport_uri(struct action_event *event)
+ 
+ 	service_lock();
+ 	const char *meta = upnp_get_string(event, "CurrentURIMetaData");
++	free(previous_uri_);
++	free(previous_meta_);
++	previous_uri_ = strdup(get_var(TRANSPORT_VAR_AV_URI));
++	previous_meta_ = strdup(get_var(TRANSPORT_VAR_AV_URI_META));
+ 	// Transport URI/Meta set now, current URI/Meta when it starts playing.
+ 	int requires_meta_update = replace_transport_uri_and_meta(uri, meta);
+ 
+@@ -611,6 +618,117 @@ static int set_next_avtransport_uri(struct action_event *event)
+ 	return rc;
+ }
+ 
++static int next(struct action_event *event)
++{
++	if (!has_instance_id(event))
++		return -1;
++	service_lock();
++	const char *uri = get_var(TRANSPORT_VAR_NEXT_AV_URI);
++	const char *meta = get_var(TRANSPORT_VAR_NEXT_AV_URI_META);
++	if (uri == NULL || uri[0] == '\0') {
++		upnp_set_error(event, UPNP_TRANSPORT_E_NO_CONTENTS,
++			       "No next track is queued");
++		service_unlock();
++		return -1;
++	}
++	char *next_uri = strdup(uri);
++	char *next_meta = strdup(meta != NULL ? meta : "");
++	if (next_uri == NULL || next_meta == NULL) {
++		free(next_uri);
++		free(next_meta);
++		upnp_set_error(event, UPNP_TRANSPORT_E_CONTENT_BUSY,
++			       "Cannot load next track");
++		service_unlock();
++		return -1;
++	}
++	free(previous_uri_);
++	free(previous_meta_);
++	previous_uri_ = strdup(get_var(TRANSPORT_VAR_AV_URI));
++	previous_meta_ = strdup(get_var(TRANSPORT_VAR_AV_URI_META));
++	if (previous_uri_ == NULL || previous_meta_ == NULL) {
++		free(previous_uri_);
++		free(previous_meta_);
++		previous_uri_ = previous_meta_ = NULL;
++		upnp_set_error(event, UPNP_TRANSPORT_E_CONTENT_BUSY,
++			       "Cannot save current track");
++		service_unlock();
++		return -1;
++	}
++	int needs_meta = replace_transport_uri_and_meta(next_uri, next_meta);
++	replace_current_uri_and_meta(next_uri, next_meta);
++	replace_var(TRANSPORT_VAR_NEXT_AV_URI, "");
++	replace_var(TRANSPORT_VAR_NEXT_AV_URI_META, "");
++	output_set_next_uri("");
++	int was_playing = transport_state_ == TRANSPORT_PLAYING;
++	if (!was_playing)
++		output_stop();
++	output_set_uri(next_uri, needs_meta ? update_meta_from_stream : NULL);
++	if (!was_playing && output_play(&inform_play_transition_from_output) != 0) {
++		free(next_uri);
++		free(next_meta);
++		upnp_set_error(event, UPNP_TRANSPORT_E_PLAY_FORMAT_NS,
++			       "Could not start next track");
++		service_unlock();
++		return -1;
++	}
++	change_transport_state(TRANSPORT_PLAYING);
++	free(next_uri);
++	free(next_meta);
++	service_unlock();
++	return 0;
++}
++
++static int previous(struct action_event *event)
++{
++	if (!has_instance_id(event))
++		return -1;
++	service_lock();
++	if (previous_uri_ == NULL || previous_uri_[0] == '\0') {
++		upnp_set_error(event, UPNP_TRANSPORT_E_NO_CONTENTS,
++			       "No previous track is available");
++		service_unlock();
++		return -1;
++	}
++	char *uri = strdup(previous_uri_);
++	char *meta = strdup(previous_meta_ != NULL ? previous_meta_ : "");
++	char *new_previous_uri = strdup(get_var(TRANSPORT_VAR_AV_URI));
++	char *new_previous_meta = strdup(get_var(TRANSPORT_VAR_AV_URI_META));
++	if (uri == NULL || meta == NULL || new_previous_uri == NULL ||
++	    new_previous_meta == NULL) {
++		free(uri);
++		free(meta);
++		free(new_previous_uri);
++		free(new_previous_meta);
++		upnp_set_error(event, UPNP_TRANSPORT_E_CONTENT_BUSY,
++			       "Cannot update track history");
++		service_unlock();
++		return -1;
++	}
++	free(previous_uri_);
++	free(previous_meta_);
++	previous_uri_ = new_previous_uri;
++	previous_meta_ = new_previous_meta;
++	int needs_meta = replace_transport_uri_and_meta(uri, meta);
++	replace_current_uri_and_meta(uri, meta);
++	int was_playing = transport_state_ == TRANSPORT_PLAYING;
++	if (!was_playing)
++		output_stop();
++	output_set_uri(uri, needs_meta ? update_meta_from_stream : NULL);
++	if (!was_playing && output_play(&inform_play_transition_from_output) != 0) {
++		free(uri);
++		free(meta);
++		upnp_set_error(event, UPNP_TRANSPORT_E_PLAY_FORMAT_NS,
++			       "Could not start previous track");
++		service_unlock();
++		return -1;
++	}
++	change_transport_state(TRANSPORT_PLAYING);
++	free(uri);
++	free(meta);
++	service_unlock();
++	return 0;
++}
++
+ static int get_transport_info(struct action_event *event)
+ {
+ 	if (!has_instance_id(event)) {
+@@ -904,10 +1022,10 @@ static struct action transport_actions[] = {
+ 	[TRANSPORT_CMD_SETAVTRANSPORTURI] =         {"SetAVTransportURI", set_avtransport_uri},	/* RC9800i */
+ 	[TRANSPORT_CMD_STOP] =                      {"Stop", stop},
+ 	[TRANSPORT_CMD_SETNEXTAVTRANSPORTURI] =     {"SetNextAVTransportURI", set_next_avtransport_uri},
++	[TRANSPORT_CMD_NEXT] =                      {"Next", next},
++	[TRANSPORT_CMD_PREVIOUS] =                  {"Previous", previous},
+ 
+ 	//[TRANSPORT_CMD_RECORD] =                    {"Record", NULL},	/* optional */
+-	//[TRANSPORT_CMD_NEXT] =                      {"Next", next},
+-	//[TRANSPORT_CMD_PREVIOUS] =                  {"Previous", previous},
+ 	//[TRANSPORT_CMD_SETPLAYMODE] =               {"SetPlayMode", NULL},	/* optional */
+ 	//[TRANSPORT_CMD_SETRECORDQUALITYMODE] =      {"SetRecordQualityMode", NULL},	/* optional */
+ 

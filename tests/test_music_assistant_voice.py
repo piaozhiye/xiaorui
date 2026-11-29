@@ -170,6 +170,16 @@ class MusicAssistantVoiceTests(unittest.TestCase):
         self.assertEqual(result, {"ok": True})
         ma.assert_called_once()
 
+    def test_route_prefers_active_qplay_session_over_music_assistant(self):
+        self.conn.config["plugins"]["qplay"] = {"enabled": True}
+        expected = {"ok": True, "active": True, "response": "好，暂停了"}
+        with patch("core.utils.qplay_control.control_if_active", return_value=expected) as qplay, \
+             patch("core.utils.music_assistant.control") as ma:
+            result = route_control(self.conn, "pause")
+        self.assertEqual(result, expected)
+        qplay.assert_called_once_with(self.conn, "pause", query=None, volume=None)
+        ma.assert_not_called()
+
     def test_missing_credentials_fails_without_connecting(self):
         with patch.dict("os.environ", {"XR_MA_USERNAME": "", "XR_MA_PASSWORD": ""}):
             self.connect.stop()

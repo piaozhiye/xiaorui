@@ -125,6 +125,11 @@ plugins:
   music_assistant:
     enabled: false
     player_name: "rk3562-buildroot"
+  # QPlay renderer is discovered locally; voice controls target it only while
+  # a QQ Music cast is actively playing or paused. Otherwise routing is unchanged.
+  qplay:
+    enabled: true
+    friendly_name: "Xiaorui"
   play_music:
     music_dir: "/data/xiaorui-gateway/server/music"
     music_ext:

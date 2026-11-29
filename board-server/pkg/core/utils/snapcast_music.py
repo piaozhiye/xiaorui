@@ -24,11 +24,22 @@ def enabled(conn):
     plugins = conn.config.get("plugins", {})
     config = plugins.get("snapcast_music", {}) if isinstance(plugins, dict) else {}
     return ((isinstance(config, dict) and config.get("enabled", False) is True)
-            or _music_assistant_enabled(conn))
+            or _music_assistant_enabled(conn)
+            or _qplay_voice_enabled(conn))
+
+
+def _qplay_voice_enabled(conn):
+    from core.utils.qplay_control import enabled as qplay_enabled
+    return qplay_enabled(conn)
 
 
 def control(conn, action, *, query=None, volume=None):
-    """Control MA when enabled; otherwise keep the legacy local controller."""
+    """Prefer an active QPlay session, then MA, then the local controller."""
+    from core.utils.qplay_control import control_if_active
+    qplay_result = control_if_active(conn, action, query=query, volume=volume)
+    if qplay_result is not None:
+        return qplay_result
+
     if _music_assistant_enabled(conn):
         from core.utils.music_assistant import control as ma_control
         return ma_control(conn, action, query=query, volume=volume)
