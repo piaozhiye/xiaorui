@@ -19,6 +19,12 @@ static char received[512];
 static char received_play[512];
 static char received_queue[1024];
 static char received_seek[512];
+static char received_ma_library[512];
+static char received_ma_play[512];
+static char received_ma_status[512];
+static char received_ma_control[512];
+static char received_ma_error[512];
+static char received_ma_library_error[512];
 
 static void test_send_to_closed_peer_does_not_raise_sigpipe(void)
 {
@@ -33,7 +39,7 @@ static void test_send_to_closed_peer_does_not_raise_sigpipe(void)
 static void *fake_server(void *unused)
 {
     (void)unused;
-    for (int turn = 0; turn < 6; ++turn) {
+    for (int turn = 0; turn < 12; ++turn) {
         int client = accept(listen_fd, NULL, NULL);
         assert(client >= 0);
         char request[1024] = {0};
@@ -48,6 +54,18 @@ static void *fake_server(void *unused)
             snprintf(received_queue, sizeof(received_queue), "%s", request);
         if (turn == 5)
             snprintf(received_seek, sizeof(received_seek), "%s", request);
+        if (turn == 6)
+            snprintf(received_ma_library, sizeof(received_ma_library), "%s", request);
+        if (turn == 7)
+            snprintf(received_ma_play, sizeof(received_ma_play), "%s", request);
+        if (turn == 8)
+            snprintf(received_ma_status, sizeof(received_ma_status), "%s", request);
+        if (turn == 9)
+            snprintf(received_ma_control, sizeof(received_ma_control), "%s", request);
+        if (turn == 10)
+            snprintf(received_ma_error, sizeof(received_ma_error), "%s", request);
+        if (turn == 11)
+            snprintf(received_ma_library_error, sizeof(received_ma_library_error), "%s", request);
         if (turn == 5) {
             const struct timespec delay = {.tv_sec = 0, .tv_nsec = 500000000};
             nanosleep(&delay, NULL);
@@ -62,10 +80,23 @@ static void *fake_server(void *unused)
                         ? "{\"ok\":true,\"response\":\"晨光，正在播放（队列 2 首）\"}"
                         : turn == 4
                             ? "{\"ok\":true,\"queue\":{\"state\":\"playing\",\"current_title\":\"晨光\",\"current_artist\":\"小瑞\",\"current_album\":\"清晨\",\"position_seconds\":65.5,\"duration_seconds\":125.5,\"index\":1,\"queue_size\":2,\"track_ids\":[\"a\",\"b\"]}}"
-                            : "{\"ok\":true,\"response\":\"已定位到曲目位置\"}";
+                            : turn == 5
+                                ? "{\"ok\":true,\"response\":\"已定位到曲目位置\"}"
+                                : turn == 6
+                                    ? "{\"ok\":true,\"source\":\"music_assistant\",\"total\":1,\"tracks\":[{\"id\":\"qqmusic://track/1\",\"title\":\"晴天\",\"artist\":\"周杰伦\",\"album\":\"叶惠美\",\"duration_seconds\":269}]}"
+                                    : turn == 7
+                                        ? "{\"ok\":true,\"response\":\"正在播放晴天\"}"
+                                        : turn == 8
+                                            ? "{\"ok\":true,\"queue\":{\"state\":\"playing\",\"current_title\":\"晴天\",\"current_artist\":\"周杰伦\",\"current_album\":\"叶惠美\",\"position_seconds\":35,\"position_updated_at\":1796040910.45,\"duration_seconds\":269,\"index\":0,\"queue_size\":3}}"
+                                            : turn == 9
+                                                ? "{\"ok\":true,\"response\":\"暂停了\"}"
+                                                : turn == 10
+                                                    ? "{\"ok\":false,\"error\":\"MA source failed\"}"
+                                                    : "{\"ok\":false,\"error\":\"访问令牌无效或已过期，请联系管理员更新设备连接配置。\"}";
         char reply[512];
         int length = snprintf(reply, sizeof(reply),
-            "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+            "HTTP/1.1 %d %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+            turn >= 10 ? 503 : 200, turn >= 10 ? "Service Unavailable" : "OK",
             strlen(body), body);
         assert(length > 0 && (size_t)length < sizeof(reply));
         assert(send(client, reply, (size_t)length, 0) == length);
@@ -123,6 +154,23 @@ int main(void)
     assert(status.queue_index == 1 && status.queue_size == 2);
     assert(xr_music_client_request("seek", 83, response, sizeof(response)) == 0);
     assert(strcmp(response, "已定位到曲目位置") == 0);
+    char library_error[XR_MUSIC_TEXT_CAP];
+    assert(xr_music_client_ma_library(tracks, XR_MUSIC_LIBRARY_CAP, &count,
+                                      library_error, sizeof(library_error)) == 0);
+    assert(count == 1 && strcmp(tracks[0].title, "晴天") == 0);
+    assert(strcmp(tracks[0].id, "qqmusic://track/1") == 0);
+    assert(xr_music_client_ma_play(tracks[0].id, response, sizeof(response)) == 0);
+    assert(strcmp(response, "正在播放晴天") == 0);
+    assert(xr_music_client_ma_status(&status) == 0);
+    assert(strcmp(status.title, "晴天") == 0 && status.has_position);
+    assert(status.has_position_updated_at && status.position_updated_at == 1796040910.45);
+    assert(xr_music_client_ma_request("pause", 0, response, sizeof(response)) == 0);
+    assert(xr_music_client_ma_request("next", 0, response, sizeof(response)) < 0);
+    assert(strcmp(response, "MA source failed") == 0);
+    assert(xr_music_client_ma_library(tracks, XR_MUSIC_LIBRARY_CAP, &count,
+                                      library_error, sizeof(library_error)) < 0);
+    assert(strcmp(library_error,
+                  "访问令牌无效或已过期，请联系管理员更新设备连接配置。") == 0);
     assert(pthread_join(thread, NULL) == 0);
     assert(strstr(received, "POST /api/voice HTTP/1.1") != NULL);
     assert(strstr(received, "{\"action\":\"status\"}") != NULL);
@@ -133,6 +181,15 @@ int main(void)
                   "\"action\":\"play_queue\",\"track_ids\":[\"0123456789abcdefabcd\",\"abcdef0123456789abcd\"],\"index\":1") != NULL);
     assert(strstr(received_seek, "POST /api/voice HTTP/1.1") != NULL);
     assert(strstr(received_seek, "\"action\":\"seek\",\"position_seconds\":83") != NULL);
+    assert(strstr(received_ma_library,
+                  "GET /api/ma/library?page=0&page_size=24 HTTP/1.1") != NULL);
+    assert(strstr(received_ma_play, "POST /api/ma/play HTTP/1.1") != NULL);
+    assert(strstr(received_ma_play, "\"uri\":\"qqmusic://track/1\"") != NULL);
+    assert(strstr(received_ma_status, "GET /api/ma/status HTTP/1.1") != NULL);
+    assert(strstr(received_ma_control, "POST /api/ma/control HTTP/1.1") != NULL);
+    assert(strstr(received_ma_error, "POST /api/ma/control HTTP/1.1") != NULL);
+    assert(strstr(received_ma_library_error,
+                  "GET /api/ma/library?page=0&page_size=24 HTTP/1.1") != NULL);
     assert(xr_music_client_request("arbitrary", 0, response, sizeof(response)) < 0);
     close(listen_fd);
     puts("music client protocol tests passed");

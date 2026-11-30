@@ -24,6 +24,14 @@ fi
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")/../ports/rk3562" && pwd)
 REMOTE=/data/xiaorui
 HOOK=/etc/init.d/S99xiaorui-ma-server
+DOCKER_HOOK=/etc/init.d/S58dockerd
+RUNTIME=/userdata/xiaorui/docker-runtime
+
+if adb -s "$SERIAL" shell "test -e '$DOCKER_HOOK'" \
+    && ! adb -s "$SERIAL" shell "grep -q 'Start Docker before MA' '$DOCKER_HOOK'"; then
+    echo "unexpected existing init hook: $DOCKER_HOOK; refusing to overwrite" >&2
+    exit 4
+fi
 
 if adb -s "$SERIAL" shell "test -e '$HOOK'" \
     && ! adb -s "$SERIAL" shell "grep -q 'Start MA after Docker and the local Snapserver' '$HOOK'"; then
@@ -43,6 +51,22 @@ else
     adb -s "$SERIAL" shell "chmod 755 '/etc/init.d/.S99xiaorui-ma-server.new' && mv '/etc/init.d/.S99xiaorui-ma-server.new' '$HOOK'"
 fi
 
+# Install the small persistent Docker runtime controller before the MA S99 hook.
+# The Docker engine/CLI binaries remain separately provisioned under $RUNTIME/docker.
+adb -s "$SERIAL" shell "mkdir -p '$RUNTIME/.install' /etc/init.d"
+for file in start-docker.sh stop-docker.sh daemon.json; do
+    mode=644
+    case "$file" in *.sh) mode=755 ;; esac
+    adb -s "$SERIAL" push "$DIR/docker-runtime/$file" "$RUNTIME/.install/$file.new" >/dev/null
+    adb -s "$SERIAL" shell "chmod $mode '$RUNTIME/.install/$file.new' && mv '$RUNTIME/.install/$file.new' '$RUNTIME/$file'"
+done
+if adb -s "$SERIAL" shell "test -e '$DOCKER_HOOK'"; then
+    echo "managed Docker init hook already installed: $DOCKER_HOOK"
+else
+    adb -s "$SERIAL" push "$DIR/init-S58dockerd" "/etc/init.d/.S58dockerd.new" >/dev/null
+    adb -s "$SERIAL" shell "chmod 755 '/etc/init.d/.S58dockerd.new' && mv '/etc/init.d/.S58dockerd.new' '$DOCKER_HOOK'"
+fi
+
 # Preserve the operator's existing image, data-directory, and Docker settings.
 if adb -s "$SERIAL" shell "test -e '$REMOTE/ma-server.env'"; then
     echo "preserving existing config: $REMOTE/ma-server.env"
@@ -53,6 +77,18 @@ fi
 
 adb -s "$SERIAL" shell "test -x '$REMOTE/ma-server-service.sh'" || {
     echo "installed service script is not executable" >&2
+    exit 5
+}
+adb -s "$SERIAL" shell "test -x '$RUNTIME/start-docker.sh'" || {
+    echo "installed Docker startup script is not executable" >&2
+    exit 5
+}
+adb -s "$SERIAL" shell "test -x '$RUNTIME/stop-docker.sh'" || {
+    echo "installed Docker shutdown script is not executable" >&2
+    exit 5
+}
+adb -s "$SERIAL" shell "test -x '$DOCKER_HOOK'" || {
+    echo "installed Docker init hook is not executable" >&2
     exit 5
 }
 adb -s "$SERIAL" shell "test -x '$HOOK'" || {

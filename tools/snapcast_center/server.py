@@ -25,10 +25,23 @@ from music_library import MAX_UPLOAD_BYTES, MusicLibrary, MusicLibraryError
 from music_session import MusicSession
 from pairing_auth import PairingAuth
 from music_collections import CollectionError, MusicCollections
+from music_assistant_catalog import MusicAssistantCatalog
 from snapcast_control import SnapcastClient, SnapcastError
 from voice_volume import VoiceVolumeError, get_gain as get_voice_gain, set_gain as set_voice_gain
 
 _PAIRING_DISPLAY_LOCK = threading.Lock()
+
+
+def _music_assistant_library_error(exc):
+    """Translate MA failures into actionable UI text without exposing details."""
+    message = str(exc).casefold()
+    if "access token" in message and ("invalid" in message or "expired" in message):
+        return "访问令牌无效或已过期，请联系管理员更新设备连接配置。"
+    if ("登录失败" in message or "authentication" in message
+            or "invalid credentials" in message or "invalid password" in message
+            or "not authenticated" in message):
+        return "Music Assistant 登录失败，请检查设备连接配置。"
+    return "Music Assistant 暂时不可用，请检查服务与网络连接。"
 
 # Small ASR truncations observed in spoken genre requests on RK3562.
 _VOICE_MUSIC_GENRE_ALIASES = {"轻音": "轻音乐"}
@@ -422,6 +435,40 @@ class Handler(BaseHTTPRequestHandler):
         offline = [player_id for player_id in players if not by_id[player_id]["connected"]]
         if offline:
             raise MusicLibraryError("所选设备当前离线，请先恢复连接")
+    def _stop_ma_before_local_playback(self):
+        """Stop MA before routing the selected Snapcast clients to a local stream.
+
+        A stale MA access token makes the queue state unknowable while its
+        Snapcast stream can still be active. In that case refuse the handoff
+        instead of silently leaving two sources running.
+        """
+        catalog = getattr(self.server, "ma_catalog", None)
+        if catalog is None:
+            return None
+        try:
+            snapshot = catalog.status()
+        except Exception as exc:
+            detail = str(exc).casefold()
+            if any(marker in detail for marker in ("access token", "authentication", "登录失败")):
+                return {"ok": False,
+                        "error": "无法确认 Music Assistant 播放状态，请联系管理员更新设备连接配置后重试。"}
+            # An offline MA server cannot continue supplying its stream. Keep
+            # local playback usable when the failure is a transport outage.
+            return None
+        if not snapshot.get("ok"):
+            detail = str(snapshot.get("error", "")).casefold()
+            if any(marker in detail for marker in ("access token", "authentication", "登录失败")):
+                return {"ok": False,
+                        "error": "无法确认 Music Assistant 播放状态，请联系管理员更新设备连接配置后重试。"}
+            return None
+        queue = snapshot.get("queue", {})
+        if queue.get("state") not in ("playing", "paused"):
+            return None
+        stopped = catalog.control("stop")
+        if not stopped.get("ok"):
+            return {"ok": False,
+                    "error": "Music Assistant 仍在播放且停止失败，请先在 Music Assistant 停止播放后重试。"}
+        return None
     def _start_queued_track(self, position_seconds=0.0, paused=False):
         queue = self.server.music_queue
         track_id = queue["track_ids"][queue["index"]]
@@ -605,6 +652,14 @@ class Handler(BaseHTTPRequestHandler):
         if request_path == "/api/pairing/devices" and pairing:
             return self._send(200, "application/json; charset=utf-8",
                               json.dumps({"ok": True, "devices": pairing.devices()}, ensure_ascii=False))
+        if request_path == "/api/ma/config":
+            catalog = getattr(self.server, "ma_catalog", None)
+            if catalog is None:
+                return self._send(503, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"Music Assistant 配置服务不可用"}')
+            return self._send(200, "application/json; charset=utf-8",
+                              json.dumps({"ok": True, **catalog.connection_settings()},
+                                         ensure_ascii=False))
         if request_path == "/":
             page = pathlib.Path(__file__).with_name("music_ui.html").read_text(encoding="utf-8")
             return self._send(200, "text/html; charset=utf-8", page)
@@ -727,6 +782,36 @@ class Handler(BaseHTTPRequestHandler):
                                 f"SameSite=Strict; Max-Age=31536000{secure}")})
         if not local_pairing_rotate and not local_voice_control and not self._authorized():
             return
+        if request_path == "/api/ma/config":
+            request = self._read_json_request()
+            if isinstance(request, tuple):
+                return
+            if not isinstance(request, dict):
+                return self._send(400, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"请求必须是 JSON 对象"}')
+            catalog = getattr(self.server, "ma_catalog", None)
+            if catalog is None:
+                return self._send(503, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"Music Assistant 配置服务不可用"}')
+            try:
+                if "username" in request or "password" in request:
+                    result = catalog.configure_with_login(
+                        request.get("base_url"), request.get("username"),
+                        request.get("password"))
+                else:
+                    # Retain the existing token API for already-integrated clients.
+                    result = catalog.configure(request.get("base_url"),
+                                               request.get("access_token"))
+            except ValueError as exc:
+                return self._send(400, "application/json; charset=utf-8",
+                                  json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            except Exception as exc:
+                return self._send(400, "application/json; charset=utf-8",
+                                  json.dumps({"ok": False,
+                                              "error": _music_assistant_library_error(exc)},
+                                             ensure_ascii=False))
+            return self._send(200, "application/json; charset=utf-8",
+                              json.dumps(result, ensure_ascii=False))
         if request_path == "/api/voice-volume":
             request = self._read_json_request()
             if isinstance(request, tuple):
@@ -827,6 +912,9 @@ class Handler(BaseHTTPRequestHandler):
                         self.server.library.get_track(track_id)
                     with self.server.music_queue_lock:
                         self._authorize_music_players(players)
+                        handoff = self._stop_ma_before_local_playback()
+                        if handoff:
+                            raise MusicLibraryError(handoff["error"])
                         old = self.server.music_queue
                         if old.get("session_id"):
                             self.server.session.handle({"op": "session.stop", "session_id": old["session_id"]})
@@ -886,6 +974,9 @@ class Handler(BaseHTTPRequestHandler):
                     players = request.get("players")
                     with self.server.music_queue_lock:
                         self._authorize_music_players(players)
+                        handoff = self._stop_ma_before_local_playback()
+                        if handoff:
+                            raise MusicLibraryError(handoff["error"])
                         old = self.server.music_queue
                         if old.get("session_id"):
                             self.server.session.handle({"op": "session.stop", "session_id": old["session_id"]})
@@ -945,6 +1036,9 @@ class Handler(BaseHTTPRequestHandler):
                     track_id = request.get("track_id")
                     players = request.get("players")
                     self._authorize_music_players(players)
+                    handoff = self._stop_ma_before_local_playback()
+                    if handoff:
+                        raise MusicLibraryError(handoff["error"])
                     track = self.server.library.start(track_id)
                     source = self.server.library.source_uri(track_id)
                     result = self.server.session.handle({
@@ -973,6 +1067,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.library.get_track(track_id)
                 with self.server.music_queue_lock:
                     self._authorize_music_players(players)
+                    handoff = self._stop_ma_before_local_playback()
+                    if handoff:
+                        raise MusicLibraryError(handoff["error"])
                     old = self.server.music_queue
                     if old.get("session_id"):
                         self.server.session.handle({"op": "session.stop",
@@ -1160,6 +1257,10 @@ class Handler(BaseHTTPRequestHandler):
                              if queue.get("state") != "stopped" else [])
                 targets = list(preferred) if preferred else [row["id"] for row in connected]
 
+                if action in ("play", "play_queue"):
+                    if not targets:
+                        return {"ok": False, "error": "没有在线音箱"}
+
                 if action == "status":
                     if queue.get("state") in ("playing", "paused", "starting"):
                         title = queue.get("current_title")
@@ -1261,6 +1362,9 @@ class Handler(BaseHTTPRequestHandler):
                               for track_id in track_ids]
                     if not targets:
                         return {"ok": False, "error": "没有在线音箱"}
+                    handoff = self._stop_ma_before_local_playback()
+                    if handoff:
+                        return handoff
                     self._authorize_music_players(targets)
                     stopped = self._voice_stop_current()
                     if not stopped.get("ok"):
@@ -1293,6 +1397,9 @@ class Handler(BaseHTTPRequestHandler):
                     if len(station_matches) == 1:
                         station = station_matches[0]
                         self._authorize_music_players(targets)
+                        handoff = self._stop_ma_before_local_playback()
+                        if handoff:
+                            return handoff
                         stopped = self._voice_stop_current()
                         if not stopped.get("ok"):
                             return stopped
@@ -1346,6 +1453,9 @@ class Handler(BaseHTTPRequestHandler):
                     if track is None:
                         return {"ok": False, "error": "本地曲库和电台列表里没有找到这首音乐"}
 
+                    handoff = self._stop_ma_before_local_playback()
+                    if handoff:
+                        return handoff
                     self._authorize_music_players(targets)
                     stopped = self._voice_stop_current()
                     if not stopped.get("ok"):
@@ -1502,6 +1612,33 @@ class LoopbackVoiceHandler(Handler):
     def do_GET(self):
         if self.path == "/health":
             return self._send(200, "application/json", '{"ok":true}')
+        request_path = urllib.parse.urlsplit(self.path).path
+        if request_path in ("/api/ma/library", "/api/ma/status"):
+            catalog = getattr(self.server, "ma_catalog", None)
+            if catalog is None:
+                return self._send(503, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"Music Assistant 曲库暂不可用"}')
+            try:
+                if request_path.endswith("/status"):
+                    result = catalog.status()
+                else:
+                    query = urllib.parse.parse_qs(
+                        urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
+                    search = query.get("q", [""])[0].strip()
+                    try:
+                        page = max(0, int(query.get("page", ["0"])[0]))
+                        page_size = min(50, max(1, int(query.get("page_size", ["24"])[0])))
+                    except ValueError:
+                        page, page_size = 0, 24
+                    result = catalog.library(search, page * page_size, page_size)
+                    result = {"ok": True, "source": "music_assistant", **result,
+                              "page": page, "page_size": page_size}
+            except Exception as exc:
+                result = {"ok": False,
+                          "error": _music_assistant_library_error(exc)}
+            status = 200 if result.get("ok") else 503
+            return self._send(status, "application/json; charset=utf-8",
+                              json.dumps(result, ensure_ascii=False))
         if urllib.parse.urlsplit(self.path).path == "/api/library":
             tracks = self.server.library.list_tracks()
             # This endpoint is loopback-only and intentionally omits file paths.
@@ -1556,7 +1693,41 @@ class LoopbackVoiceHandler(Handler):
         return self._send(404, "application/json", '{"ok":false,"error":"not found"}')
 
     def do_POST(self):
-        if urllib.parse.urlsplit(self.path).path != "/api/voice":
+        request_path = urllib.parse.urlsplit(self.path).path
+        if request_path in ("/api/ma/play", "/api/ma/control"):
+            request = self._read_json_request()
+            if isinstance(request, tuple):
+                return
+            catalog = getattr(self.server, "ma_catalog", None)
+            if catalog is None:
+                return self._send(503, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"Music Assistant 曲库暂不可用"}')
+            if request_path.endswith("/play"):
+                uri = request.get("uri") if isinstance(request, dict) else None
+                if not isinstance(uri, str) or len(uri) > 512:
+                    return self._send(400, "application/json; charset=utf-8",
+                                      '{"ok":false,"error":"MA 曲目无效"}')
+                with self.server.music_queue_lock:
+                    stopped = self._voice_stop_current()
+                    if not stopped.get("ok"):
+                        return self._send(503, "application/json; charset=utf-8",
+                                          json.dumps(stopped, ensure_ascii=False))
+                    self.server.music_queue = self._empty_queue()
+                    self._save_queue()
+                    self._sync_music_activity()
+                    result = catalog.play(uri)
+            else:
+                action = request.get("action") if isinstance(request, dict) else None
+                if action not in {"status", "pause", "resume", "stop", "next",
+                                  "previous", "volume_set", "volume_up", "volume_down"}:
+                    return self._send(400, "application/json; charset=utf-8",
+                                      '{"ok":false,"error":"不支持的 MA 播放操作"}')
+                with self.server.music_queue_lock:
+                    result = catalog.control(action, volume=request.get("volume"))
+            status = 200 if result.get("ok") else 503
+            return self._send(status, "application/json; charset=utf-8",
+                              json.dumps(result, ensure_ascii=False))
+        if request_path != "/api/voice":
             return self._send(404, "application/json", '{"ok":false,"error":"not found"}')
         return super().do_POST()
 
@@ -1740,11 +1911,13 @@ def main():
         server.socket = context.wrap_socket(server.socket, server_side=True)
     server.session = session
     server.library = library
-    server.voice_ui_socket = args.voice_ui_socket
-    server.music_queue_lock = threading.RLock()
     server.queue_state_file = (pathlib.Path(args.queue_state_file).expanduser()
                                if args.queue_state_file else
                                pathlib.Path(args.state_file).expanduser().with_name("queue.json"))
+    server.ma_catalog = MusicAssistantCatalog(
+        server.queue_state_file.parent / "private" / "ma-credentials.json")
+    server.voice_ui_socket = args.voice_ui_socket
+    server.music_queue_lock = threading.RLock()
     server.music_queue = Handler._load_queue(server.queue_state_file, library, session)
     server.collections = MusicCollections(server.queue_state_file.with_name("collections.json"))
     server.music_active_file = pathlib.Path(args.music_active_file).expanduser()

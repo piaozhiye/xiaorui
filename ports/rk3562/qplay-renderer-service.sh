@@ -89,7 +89,10 @@ start_renderer() {
     mkdir -p "$(dirname "$PID_FILE")" "$(dirname "$LOG_FILE")"
     # GStreamer converts every accepted source to the Snapserver wire format.
     # filesink writes into Snapserver's mode=create FIFO; no local ALSA handle.
-    audio_pipe="audioconvert ! audioresample ! audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2 ! filesink location=\"$PCM_FIFO\""
+    # filesink is a GstBaseSink and defaults sync=false. Without clock sync,
+    # MP3 decode can burst PCM into Snapserver's FIFO many times faster than
+    # real time. Pace each buffer using the decoded stream timestamps.
+    audio_pipe="audioconvert ! audioresample ! audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2 ! filesink sync=true location=\"$PCM_FIFO\""
     setsid env "LD_LIBRARY_PATH=$LIBRARY_PATH" "$RENDERER" \
         --friendly-name "$NAME" \
         --uuid "$UUID" \

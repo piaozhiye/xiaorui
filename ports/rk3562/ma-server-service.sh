@@ -11,7 +11,7 @@ if [ -r "$CONFIG" ]; then
     . "$CONFIG"
 fi
 
-DOCKER=${XR_MA_DOCKER_BIN:-docker}
+DOCKER=${XR_MA_DOCKER_BIN:-/userdata/xiaorui/docker-runtime/docker/docker}
 IMAGE=${XR_MA_IMAGE:-ghcr.io/music-assistant/server:2.10.13}
 NAME=${XR_MA_CONTAINER_NAME:-music-assistant-server}
 USERDATA_ROOT=${XR_MA_USERDATA_ROOT:-/userdata}

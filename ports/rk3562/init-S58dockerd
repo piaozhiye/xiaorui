@@ -1,0 +1,37 @@
+#!/bin/sh
+# Start Docker before MA from persistent userdata before MA's S99 startup hook.
+START=${XR_DOCKER_START:-/userdata/xiaorui/docker-runtime/start-docker.sh}
+STOP=${XR_DOCKER_STOP:-/userdata/xiaorui/docker-runtime/stop-docker.sh}
+
+case "${1:-start}" in
+    start)
+        if [ ! -x "$START" ]; then
+            echo "xiaorui-docker: runtime startup script missing; skipping"
+            exit 0
+        fi
+        if ! "$START"; then
+            echo "xiaorui-docker: could not start Docker; continuing boot without Docker" >&2
+        fi
+        ;;
+    stop)
+        if [ -x "$STOP" ] && ! "$STOP"; then
+            echo "xiaorui-docker: Docker shutdown failed" >&2
+        fi
+        ;;
+    restart)
+        if [ -x "$STOP" ]; then "$STOP" || true; fi
+        if [ -x "$START" ]; then
+            "$START" || echo "xiaorui-docker: could not restart Docker" >&2
+        fi
+        ;;
+    status)
+        BIN=/userdata/xiaorui/docker-runtime/docker/docker
+        if [ -x "$BIN" ] && "$BIN" info >/dev/null 2>&1; then
+            echo "xiaorui-docker: daemon is ready"
+        else
+            echo "xiaorui-docker: daemon is unavailable" >&2
+            exit 1
+        fi
+        ;;
+    *) echo "usage: $0 {start|stop|restart|status}" >&2; exit 2 ;;
+esac

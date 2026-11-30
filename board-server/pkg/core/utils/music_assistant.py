@@ -36,12 +36,16 @@ def _get_config(conn):
     plugin = plugins.get("music_assistant", {}) if isinstance(plugins, dict) else {}
     if not isinstance(plugin, dict):
         plugin = {}
-    env_url = os.environ.get("XR_MA_URL", "").strip()
+    prefer_plugin = bool(plugin.get("_prefer_plugin_config"))
+    def setting(env_name, plugin_name):
+        configured = str(plugin.get(plugin_name, ""))
+        environment = os.environ.get(env_name, "")
+        return (configured or environment) if prefer_plugin else (environment or configured)
     return {
-        "url": env_url or str(plugin.get("base_url", "")).strip(),
-        "username": os.environ.get("XR_MA_USERNAME", ""),
-        "password": os.environ.get("XR_MA_PASSWORD", ""),
-        "token": os.environ.get("XR_MA_ACCESS_TOKEN", ""),
+        "url": setting("XR_MA_URL", "base_url").strip(),
+        "username": setting("XR_MA_USERNAME", "username"),
+        "password": setting("XR_MA_PASSWORD", "password"),
+        "token": setting("XR_MA_ACCESS_TOKEN", "access_token"),
         "player_id": os.environ.get("XR_MA_PLAYER_ID", "").strip()
                      or str(plugin.get("player_id", "")).strip(),
         "player_name": os.environ.get("XR_MA_PLAYER_NAME", "").strip()
@@ -184,6 +188,190 @@ def _choose_track(results, query):
     return tracks[0]
 
 
+def _authenticate(ma, cfg):
+    if cfg["token"]:
+        ma.command("auth", {"token": cfg["token"], "device_name": "小瑞音乐"})
+        return
+    login = ma.command("auth/login", {
+        "username": cfg["username"], "password": cfg["password"],
+        "device_name": "小瑞音乐",
+    })
+    token = login.get("access_token", login.get("token")) if isinstance(login, dict) else None
+    if not token:
+        raise MusicAssistantError("Music Assistant 登录失败")
+    ma.command("auth", {"token": token, "device_name": "小瑞音乐"})
+
+
+def create_long_lived_token(base_url, username, password, token_name="小瑞音乐"):
+    """Authenticate once and create a token for the board's local integration."""
+    if not isinstance(username, str) or not username.strip() or len(username) > 256:
+        raise MusicAssistantError("Music Assistant 用户名无效")
+    if not isinstance(password, str) or not password or len(password) > 4096:
+        raise MusicAssistantError("Music Assistant 密码无效")
+    if not isinstance(token_name, str) or not token_name.strip() or len(token_name) > 128:
+        raise MusicAssistantError("设备名称无效")
+    if websocket_connect is None:
+        raise MusicAssistantError("网关缺少 websockets 同步客户端")
+    ws_url = _websocket_url(base_url)
+    with websocket_connect(ws_url, open_timeout=4, close_timeout=1,
+                           max_size=2 * 1024 * 1024) as ws:
+        ma = _MAConnection(ws)
+        login = ma.command("auth/login", {
+            "username": username.strip(), "password": password,
+            "device_name": token_name,
+        })
+        session_token = (login.get("access_token", login.get("token"))
+                         if isinstance(login, dict) else None)
+        if not isinstance(session_token, str) or not session_token:
+            raise MusicAssistantError("Music Assistant 登录失败")
+        ma.command("auth", {"token": session_token, "device_name": token_name})
+        result = ma.command("auth/token/create", {
+            "name": token_name, "is_long_lived": True,
+        })
+        token = (result.get("token", result.get("access_token"))
+                 if isinstance(result, dict) else result)
+        if not isinstance(token, str) or not token:
+            raise MusicAssistantError("Music Assistant 未返回设备访问凭据")
+        return token
+
+
+def _validate_connection_config(cfg):
+    if not cfg["url"]:
+        raise MusicAssistantError("未配置 Music Assistant 地址")
+    if not cfg["token"] and not (cfg["username"] and cfg["password"]):
+        raise MusicAssistantError("未配置 Music Assistant 登录信息")
+    if websocket_connect is None:
+        raise MusicAssistantError("网关缺少 websockets 同步客户端")
+
+
+def browse(conn, *, query="", offset=0, limit=24):
+    """Return Music Assistant library tracks for the native music browser."""
+    if not isinstance(query, str) or len(query) > 120:
+        raise MusicAssistantError("搜索内容无效")
+    if (not isinstance(offset, int) or isinstance(offset, bool) or offset < 0
+            or not isinstance(limit, int) or isinstance(limit, bool)
+            or not 1 <= limit <= 100):
+        raise MusicAssistantError("曲库分页参数无效")
+    cfg = _get_config(conn)
+    _validate_connection_config(cfg)
+    ws_url = _websocket_url(cfg["url"])
+    with websocket_connect(ws_url, open_timeout=4, close_timeout=1,
+                           max_size=2 * 1024 * 1024) as ws:
+        ma = _MAConnection(ws)
+        _authenticate(ma, cfg)
+        provider_ids = _provider_ids(ma, cfg["provider_domain"])
+        if query.strip():
+            args = {"search_query": query.strip(), "media_types": ["track"],
+                    "limit": min(100, offset + limit)}
+            if provider_ids:
+                args["providers"] = provider_ids
+            result = ma.command("music/search", args)
+            items = _as_items(result.get("tracks") if isinstance(result, dict)
+                              else result)
+            tracks = [item for item in items if isinstance(item, dict)
+                      and item.get("media_type", item.get("type", "track")) == "track"]
+            return tracks[offset:offset + limit]
+        args = {"limit": limit, "offset": offset}
+        if provider_ids and len(provider_ids) == 1:
+            args["provider"] = provider_ids[0]
+        result = ma.command("music/tracks/library_items", args)
+        return [item for item in _as_items(result) if isinstance(item, dict)]
+
+
+def play_media(conn, media):
+    """Queue one exact MA catalog item, keeping its provider identity intact."""
+    if (not isinstance(media, dict) or media.get("media_type") != "track"
+            or not isinstance(media.get("uri"), str) or not media["uri"].strip()):
+        return {"ok": False, "error": "Music Assistant 曲目无效"}
+    cfg = _get_config(conn)
+    try:
+        _validate_connection_config(cfg)
+        ws_url = _websocket_url(cfg["url"])
+        with websocket_connect(ws_url, open_timeout=4, close_timeout=1,
+                               max_size=2 * 1024 * 1024) as ws:
+            ma = _MAConnection(ws)
+            _authenticate(ma, cfg)
+            player, queue = _select_player(ma, cfg)
+            ma.command("player_queues/play_media", {
+                "queue_id": queue["queue_id"], "media": media,
+                "option": "replace", "start_from_beginning": True,
+            })
+        title = str(media.get("name") or media.get("title") or "所选歌曲")
+        return {"ok": True, "response": f"正在播放{title}"}
+    except MusicAssistantError as exc:
+        return {"ok": False, "error": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "error": f"Music Assistant 暂时不可用：{type(exc).__name__}"}
+
+
+def status_snapshot(conn):
+    """Return the MA queue's currently playing item for the native player UI."""
+    cfg = _get_config(conn)
+    _validate_connection_config(cfg)
+    ws_url = _websocket_url(cfg["url"])
+    with websocket_connect(ws_url, open_timeout=4, close_timeout=1,
+                           max_size=2 * 1024 * 1024) as ws:
+        ma = _MAConnection(ws)
+        _authenticate(ma, cfg)
+        _player, queue = _select_player(ma, cfg)
+    queue_item = queue.get("current_item") or {}
+    if not isinstance(queue_item, dict):
+        queue_item = {}
+    # MA serializes QueueItem separately from its underlying MediaItem. The
+    # wrapper has the display name/duration, while artist, album and URI live
+    # under media_item (notably for QQ Music and other provider-backed tracks).
+    media_item = queue_item.get("media_item") or {}
+    if not isinstance(media_item, dict):
+        media_item = {}
+    item = {**queue_item, **media_item}
+    artists = item.get("artists") or queue_item.get("artists") or []
+    artist = (artists[0].get("name", "") if artists and isinstance(artists[0], dict)
+              else str(item.get("artist", "")))
+    title = str(media_item.get("name") or media_item.get("title") or "")
+    # Some provider queue items omit the artists array but retain "Artist -
+    # Title" in the queue display name. Recover that label only when the
+    # suffix exactly matches the actual media title.
+    display_name = str(queue_item.get("name") or queue_item.get("title") or "")
+    if not artist and title and display_name.endswith(title):
+        prefix = display_name[:-len(title)].rstrip(" -–—:：")
+        if prefix:
+            artist = prefix
+    album = item.get("album") or queue_item.get("album") or {}
+    if isinstance(album, dict):
+        album = album.get("name", "")
+    state = str(queue.get("state", "idle")).lower()
+    if state not in {"playing", "paused", "idle", "stopped"}:
+        state = "playing" if queue.get("playing") else "idle"
+    def nonnegative_number(value):
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return number if number >= 0 else None
+    raw_items = queue.get("items")
+    if isinstance(raw_items, int) and not isinstance(raw_items, bool):
+        queue_size = max(0, raw_items)
+    elif isinstance(raw_items, (list, tuple)):
+        queue_size = len(raw_items)
+    else:
+        try:
+            queue_size = max(0, int(queue.get("queue_size", 0) or 0))
+        except (TypeError, ValueError, OverflowError):
+            queue_size = 0
+    return {
+        "ok": True, "state": state,
+        "title": title or display_name,
+        "uri": str(item.get("uri") or ""),
+        "artist": artist, "album": str(album or ""),
+        "position_seconds": nonnegative_number(queue.get("elapsed_time")),
+        "duration_seconds": nonnegative_number(item.get("duration")),
+        "index": int(queue.get("current_index", queue.get("index", 0)) or 0),
+        "position_updated_at": nonnegative_number(queue.get("elapsed_time_last_updated")),
+        "queue_size": queue_size,
+        "error": "",
+    }
+
+
 def control(conn, action, *, query=None, volume=None):
     """Execute one voice command against the configured MA Snapcast player."""
     if action not in _ACTIONS:
@@ -261,7 +449,14 @@ def control(conn, action, *, query=None, volume=None):
                         "player_id": player_id, "volume_level": volume,
                     })
                     return {"ok": True, "response": f"音量调到{volume}%了"}
-                ma.command(f"players/cmd/{action}", {"player_id": player_id})
+                current_volume = player.get("volume_level")
+                if not isinstance(current_volume, int) or isinstance(current_volume, bool):
+                    raise MusicAssistantError("读取 Music Assistant 音量失败")
+                delta = 15 if action == "volume_up" else -15
+                target_volume = max(0, min(100, current_volume + delta))
+                ma.command("players/cmd/volume_set", {
+                    "player_id": player_id, "volume_level": target_volume,
+                })
                 response = "音量调大了" if action == "volume_up" else "音量调小了"
                 return {"ok": True, "response": response}
             ma.command(f"player_queues/{action}", {"queue_id": queue_id})

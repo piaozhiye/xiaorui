@@ -95,3 +95,5 @@ cp "$lvgl_library" "$build/lib/liblvgl.so"
     "$build/xdg-shell-protocol.c" -L"$build/lib" -llvgl "$wayland_library" \
     -Wl,-rpath,'$ORIGIN/lib' -lm -lrt -lpthread -o "$build/xiaorui_ui"
 printf 'Built: %s\n' "$build/xiaorui_ui"
+cp "$directory/assets/music-cover.bmp" "$build/music-cover.bmp"
+printf 'Artwork: %s\n' "$build/music-cover.bmp"

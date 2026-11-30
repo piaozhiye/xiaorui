@@ -17,8 +17,11 @@ build="$directory/build/native"
 test_dir="$(mktemp -d)"
 trap 'rm -rf "$test_dir"' EXIT
 export XR_UI_TEST_FONT="${XR_UI_TEST_FONT:-/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc}"
+export XR_UI_MUSIC_COVER="$directory/assets/music-cover.bmp"
 "$build/runtime_test" scroll
+"$build/runtime_test" home-layout
 "$build/runtime_test" settings-scroll
+"$build/runtime_test" library-catalog
 "$build/runtime_test" music-page
 "$build/runtime_test" settings-diagnostics
 "$build/runtime_test" degraded-exit

@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "board-server" / "pkg"))
 
-from core.utils.music_assistant import control  # noqa: E402
+from core.utils.music_assistant import (browse, control, create_long_lived_token,
+                                        play_media, status_snapshot)  # noqa: E402
 from core.utils.snapcast_music import control as route_control, control_async  # noqa: E402
 
 
@@ -33,13 +34,20 @@ class FakeMAWebSocket:
         args = command.get("args", {})
         if name == "auth/login":
             result = {"access_token": "ephemeral-test-token"}
+        elif name == "auth/token/create":
+            result = "long-lived-test-token"
         elif name == "players/all":
-            result = [{"player_id": "snap-1", "provider": "snapcast", "name": "小瑞", "available": True}]
+            result = [{"player_id": "snap-1", "provider": "snapcast", "name": "小瑞",
+                       "available": True, "volume_level": 50}]
             if self.many_players:
                 result.append({"player_id": "snap-2", "provider": "snapcast", "name": "客厅", "available": True})
         elif name == "player_queues/all":
             result = [{"queue_id": "snap-1", "player_id": "snap-1", "state": "playing",
-                       "current_item": {"name": "晴天"}}]
+                       "current_item": {"name": "晴天", "uri": "qqmusic://track/one",
+                                        "duration": 269,
+                                        "artists": [{"name": "周杰伦"}],
+                                        "album": {"name": "叶惠美"}},
+                       "elapsed_time": 35, "current_index": 1, "queue_size": 4}]
         elif name == "providers":
             result = [{"instance_id": "qqmusic--account", "domain": "qqmusic", "type": "music", "available": True}]
         elif name == "music/search":
@@ -83,6 +91,17 @@ class MusicAssistantVoiceTests(unittest.TestCase):
     def commands(self):
         return [item["command"] for item in self.ws.sent]
 
+    def test_setup_login_creates_a_named_long_lived_token(self):
+        with patch("core.utils.music_assistant.websocket_connect", return_value=self.ws) as connect:
+            token = create_long_lived_token("http://ma.local:8095", "setup-user", "setup-pass")
+        self.assertEqual(token, "long-lived-test-token")
+        self.assertEqual(self.commands(), ["auth/login", "auth", "auth/token/create"])
+        self.assertEqual(self.ws.sent[0]["args"]["username"], "setup-user")
+        self.assertEqual(self.ws.sent[0]["args"]["password"], "setup-pass")
+        self.assertEqual(self.ws.sent[2]["args"], {"name": "小瑞音乐", "is_long_lived": True})
+        connect.assert_called_once_with("ws://ma.local:8095/ws", open_timeout=4,
+                                        close_timeout=1, max_size=2 * 1024 * 1024)
+
     def test_named_song_searches_exact_title_and_replaces_ma_queue(self):
         result = control(self.conn, "play", query="晴天")
         self.assertEqual(result, {"ok": True, "response": "正在播放晴天"})
@@ -92,6 +111,73 @@ class MusicAssistantVoiceTests(unittest.TestCase):
         self.assertEqual(play["args"]["queue_id"], "snap-1")
         self.assertEqual(play["args"]["option"], "replace")
         self.assertEqual(play["args"]["media"]["uri"], "qqmusic://track/1")
+
+    def test_browse_returns_library_tracks_with_pagination(self):
+        tracks = browse(self.conn, offset=0, limit=8)
+        self.assertEqual([item["name"] for item in tracks], ["随机曲目"])
+        request = next(c for c in self.ws.sent
+                       if c["command"] == "music/tracks/library_items")
+        self.assertEqual(request["args"], {"limit": 8, "offset": 0})
+
+    def test_play_media_adds_exact_library_item_to_ma_queue(self):
+        media = {"media_type": "track", "name": "精选歌曲",
+                 "uri": "qqmusic://track/picked"}
+        result = play_media(self.conn, media)
+        self.assertTrue(result["ok"])
+        play = next(c for c in self.ws.sent
+                    if c["command"] == "player_queues/play_media")
+        self.assertEqual(play["args"]["media"], media)
+
+    def test_status_snapshot_exposes_ma_queue_timeline_and_metadata(self):
+        result = status_snapshot(self.conn)
+        self.assertEqual(result["state"], "playing")
+        self.assertEqual(result["title"], "晴天")
+        self.assertEqual(result["artist"], "周杰伦")
+        self.assertEqual(result["album"], "叶惠美")
+        self.assertEqual(result["uri"], "qqmusic://track/one")
+        self.assertEqual(result["position_seconds"], 35)
+        self.assertEqual(result["duration_seconds"], 269)
+
+    def test_status_snapshot_unwraps_current_queue_item_and_integer_queue_size(self):
+        self.ws.responses.clear()
+        original_send = self.ws.send
+
+        def send_with_ma_queue_shape(raw):
+            command = json.loads(raw)
+            if command["command"] == "player_queues/all":
+                self.ws.sent.append(command)
+                self.ws.responses.append(json.dumps({
+                    "message_id": command["message_id"],
+                    "result": [{
+                        "queue_id": "snap-1", "player_id": "snap-1",
+                        "state": "playing", "elapsed_time": 42.5,
+                        "elapsed_time_last_updated": 1700000000.0,
+                        "current_index": 3, "items": 446,
+                        "current_item": {
+                            "name": "CORSAK/马吟吟 - 溯",
+                            "duration": 192,
+                            "media_item": {
+                                "name": "溯", "uri": "qqmusic--acct://track/1",
+                                "duration": 192,
+                                "artists": [{"name": "CORSAK"}],
+                                "album": {"name": "溯 (Reverse)"},
+                            },
+                        },
+                    }],
+                }))
+                return
+            original_send(raw)
+
+        self.ws.send = send_with_ma_queue_shape
+        result = status_snapshot(self.conn)
+        self.assertEqual(result["title"], "溯")
+        self.assertEqual(result["artist"], "CORSAK")
+        self.assertEqual(result["album"], "溯 (Reverse)")
+        self.assertEqual(result["uri"], "qqmusic--acct://track/1")
+        self.assertEqual(result["queue_size"], 446)
+        self.assertEqual(result["index"], 3)
+        self.assertEqual(result["position_seconds"], 42.5)
+        self.assertEqual(result["position_updated_at"], 1700000000.0)
 
     def test_named_song_accepts_flat_search_results_from_older_api(self):
         self.ws.responses.clear()
@@ -153,6 +239,22 @@ class MusicAssistantVoiceTests(unittest.TestCase):
                 result = control(self.conn, action)
                 self.assertTrue(result["ok"])
                 self.assertEqual(result["response"], response)
+
+    def test_relative_volume_changes_by_fifteen_percentage_points(self):
+        for action, expected in (("volume_up", 65), ("volume_down", 35)):
+            with self.subTest(action=action):
+                self.ws = FakeMAWebSocket()
+                self.connect = patch("core.utils.music_assistant.websocket_connect",
+                                     return_value=self.ws)
+                self.connect.start()
+                self.addCleanup(self.connect.stop)
+                result = control(self.conn, action)
+
+                self.assertTrue(result["ok"])
+                set_volume = next(c for c in self.ws.sent
+                                  if c["command"] == "players/cmd/volume_set")
+                self.assertEqual(set_volume["args"], {
+                    "player_id": "snap-1", "volume_level": expected})
 
     def test_async_control_runs_ma_request_off_the_calling_loop(self):
         result = asyncio.run(control_async(self.conn, "next"))

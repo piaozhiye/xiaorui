@@ -35,7 +35,9 @@ sleep 0.1
 sh "$ROOT/ports/rk3562/qplay-renderer-service.sh" status
 grep -F -- '--friendly-name Xiaorui QPlay Test' "$XR_TEST_RENDERER_ARGS" >/dev/null
 grep -F -- '--uuid 12345678-1234-5234-8234-123456789abc' "$XR_TEST_RENDERER_ARGS" >/dev/null
-grep -F -- "filesink location=\"$TMP/qplay.pcm\"" "$XR_TEST_RENDERER_ARGS" >/dev/null
+grep -F -- 'filesink sync=true' "$XR_TEST_RENDERER_ARGS" >/dev/null
+grep -F -- "filesink sync=true location=\"$TMP/qplay.pcm\"" \
+    "$XR_TEST_RENDERER_ARGS" >/dev/null
 sh "$ROOT/ports/rk3562/qplay-renderer-service.sh" stop
 if sh "$ROOT/ports/rk3562/qplay-renderer-service.sh" status >/dev/null 2>&1; then
     echo 'renderer still reports running after stop' >&2

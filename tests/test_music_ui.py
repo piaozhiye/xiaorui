@@ -8,6 +8,7 @@ import threading
 import tempfile
 import subprocess
 import unittest
+from unittest import mock
 import urllib.request
 import urllib.error
 from types import SimpleNamespace
@@ -25,6 +26,7 @@ from server import (Handler, _rotate_pairing_from_screen, _sync_pairing_display,
 import server as music_server_module  # noqa: E402
 from pairing_auth import PairingAuth  # noqa: E402
 from music_collections import MusicCollections  # noqa: E402
+from music_assistant_catalog import MusicAssistantCatalog  # noqa: E402
 from snapcast_control import SnapcastClient  # noqa: E402
 from test_snapcast_control import FakeTransport, STATUS  # noqa: E402
 
@@ -123,6 +125,54 @@ class FakeLibrary:
         return self.upload_usage()
 
 
+class FakeMusicAssistantCatalog:
+    def __init__(self):
+        self.played = []
+        self.controls = []
+        self.status_calls = 0
+        self.active = False
+
+    def library(self, query="", offset=0, limit=24):
+        tracks = [{"id": "qqmusic://track/one", "title": "晴天",
+                   "artist": "周杰伦", "album": "叶惠美", "duration": 269},
+                  {"id": "netease://track/two", "title": "稻香",
+                   "artist": "周杰伦", "album": "魔杰座", "duration": 223}]
+        if query:
+            tracks = [track for track in tracks
+                      if query.casefold() in track["title"].casefold()
+                      or query.casefold() in track["artist"].casefold()]
+        return {"tracks": tracks[offset:offset + limit], "total": len(tracks)}
+
+    def play(self, uri):
+        self.played.append(uri)
+        self.active = True
+        return {"ok": True, "response": "正在播放晴天"}
+
+    def control(self, action, volume=None):
+        self.controls.append((action, volume))
+        if action == "stop":
+            self.active = False
+        return {"ok": True, "response": "暂停了"}
+
+    def status(self):
+        self.status_calls += 1
+        return {"ok": True, "queue": {
+            "state": "playing" if self.active else "idle",
+            "current_title": "晴天" if self.active else "",
+            "current_track_id": "qqmusic://track/one" if self.active else None,
+            "current_artist": "周杰伦" if self.active else "",
+            "current_album": "叶惠美" if self.active else "",
+            "position_seconds": 35 if self.active else None,
+            "duration_seconds": 269 if self.active else None,
+            "index": 1 if self.active else 0,
+            "queue_size": 4 if self.active else 0}}
+
+
+class ExpiredTokenMusicAssistantCatalog(FakeMusicAssistantCatalog):
+    def library(self, query="", offset=0, limit=24):
+        raise RuntimeError("Music Assistant: The access token is invalid or has expired.")
+
+
 class MusicUiHttpTests(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
@@ -133,6 +183,7 @@ class MusicUiHttpTests(unittest.TestCase):
         self.httpd.session = MusicSession(SnapcastClient(transport=self.transport),
                                          state_file=self.session_state_file)
         self.httpd.library = FakeLibrary()
+        self.httpd.ma_catalog = FakeMusicAssistantCatalog()
         self.httpd.voice_ui_socket = "/tmp/fake-voice.sock"
         self.httpd.music_queue = Handler._empty_queue()
         self.httpd.music_queue_lock = threading.RLock()
@@ -164,6 +215,11 @@ class MusicUiHttpTests(unittest.TestCase):
         self.assertIn('id="install-app" class="primary">添加到手机主屏幕', page)
         self.assertIn("Safari：点底部", page)
         self.assertIn('id="pairing-qr"', page)
+        self.assertIn('id="ma-connection-panel"', page)
+        self.assertIn('id="ma-username" type="text"', page)
+        self.assertIn('id="ma-password" type="password"', page)
+        self.assertNotIn('id="ma-access-token"', page)
+        self.assertIn("密码只用于本次连接", page)
         self.assertIn("立即播放", page)
         self.assertIn("session.pause", page)
         self.assertIn("toggleOp=s.state", page)
@@ -175,6 +231,15 @@ class MusicUiHttpTests(unittest.TestCase):
         self.assertIn('id="library-next"', page)
         self.assertIn("const LIBRARY_PAGE_SIZE=20,MAX_QUEUE_TRACKS=20", page)
         self.assertIn("function renderLibraryPage()", page)
+        self.assertIn('id="library-source-local"', page)
+        self.assertIn('id="library-source-ma"', page)
+        self.assertIn('id="ma-playback-card"', page)
+        self.assertIn("async function loadMaLibrary()", page)
+        self.assertIn("async function loadMaStatus(force=false)", page)
+        self.assertIn("function renderMaPlayback()", page)
+        self.assertIn("/api/ma/library?", page)
+        self.assertIn("/api/ma/status", page)
+        self.assertIn("queue.current_track_id", page)
         self.assertIn("队列最多选择 ${MAX_QUEUE_TRACKS} 首", page)
         self.assertIn("全选本页", page)
         self.assertIn("播放勾选队列", page)
@@ -285,7 +350,7 @@ class MusicUiHttpTests(unittest.TestCase):
     def test_serves_installable_mobile_app_assets(self):
         cases = {
             "/manifest.webmanifest": ("application/manifest+json", '"display": "standalone"'),
-            "/service-worker.js": ("text/javascript", 'xiaorui-music-shell-v11'),
+            "/service-worker.js": ("text/javascript", 'xiaorui-music-shell-v15'),
             "/icon.svg": ("image/svg+xml", "<svg"),
             "/icon-192.png": ("image/png", ""),
             "/icon-512.png": ("image/png", ""),
@@ -530,6 +595,45 @@ class MusicUiHttpTests(unittest.TestCase):
         self.assertTrue(music_status["ok"])
         self.assertEqual(music_status["queue"]["state"], "stopped")
         self.assertIsNone(music_status["queue"]["position_seconds"])
+
+        with urllib.request.urlopen(base + "/api/ma/library?q=%E6%99%B4%E5%A4%A9&page=0&page_size=8",
+                                   timeout=2) as response:
+            ma_library = json.loads(response.read())
+        self.assertTrue(ma_library["ok"])
+        self.assertEqual(ma_library["source"], "music_assistant")
+        self.assertEqual(ma_library["total"], 1)
+        self.assertEqual(ma_library["tracks"][0]["title"], "晴天")
+        self.assertEqual(ma_library["tracks"][0]["artist"], "周杰伦")
+        self.assertEqual(ma_library["tracks"][0]["duration"], 269)
+
+        self.httpd.music_queue = {"track_ids": ["a" * 20], "players": [],
+                                  "index": 0, "session_id": None,
+                                  "state": "playing", "error": None,
+                                  "source_kind": "tracks", "current_title": "sample.wav"}
+        request = urllib.request.Request(base + "/api/ma/play",
+            data=json.dumps({"uri": "qqmusic://track/one"}).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=2) as response:
+            ma_play = json.loads(response.read())
+        self.assertTrue(ma_play["ok"])
+        self.assertEqual(self.httpd.ma_catalog.played, ["qqmusic://track/one"])
+        self.assertEqual(self.httpd.music_queue["state"], "stopped")
+        self.assertEqual(self.httpd.music_queue["track_ids"], [])
+        local_queue_after_handoff = dict(self.httpd.music_queue)
+        with urllib.request.urlopen(base + "/api/ma/status", timeout=2) as response:
+            ma_status = json.loads(response.read())
+        self.assertEqual(ma_status["queue"]["current_title"], "晴天")
+        self.assertEqual(ma_status["queue"]["current_track_id"], "qqmusic://track/one")
+        self.assertEqual(ma_status["queue"]["current_artist"], "周杰伦")
+        self.assertEqual(ma_status["queue"]["position_seconds"], 35)
+        request = urllib.request.Request(base + "/api/ma/control",
+            data=json.dumps({"action": "pause"}).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=2) as response:
+            self.assertTrue(json.loads(response.read())["ok"])
+        self.assertEqual(self.httpd.ma_catalog.controls, [("pause", None)])
+        self.assertEqual(self.httpd.music_queue, local_queue_after_handoff)
+
         self.httpd.music_queue = {"track_ids": ["a" * 20], "players": [], "index": 0,
                                   "session_id": None, "state": "playing", "error": None}
         with urllib.request.urlopen(base + "/api/music/status", timeout=2) as response:
@@ -548,8 +652,198 @@ class MusicUiHttpTests(unittest.TestCase):
             urllib.request.urlopen(base + "/api/state", timeout=2)
         self.assertEqual(raised.exception.code, 404)
 
+    def test_ma_library_reports_expired_access_token_as_actionable_safe_error(self):
+        self.httpd.ma_catalog = ExpiredTokenMusicAssistantCatalog()
+        voice_server = create_loopback_voice_server(self.httpd, 0)
+        voice_thread = threading.Thread(target=voice_server.serve_forever, daemon=True)
+        voice_thread.start()
+        self.addCleanup(voice_server.server_close)
+        self.addCleanup(voice_server.shutdown)
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            urllib.request.urlopen(
+                f"http://127.0.0.1:{voice_server.server_address[1]}/api/ma/library",
+                timeout=2)
+        self.assertEqual(raised.exception.code, 503)
+        payload = json.loads(raised.exception.read())
+        self.assertIn("访问令牌无效或已过期", payload["error"])
+        self.assertNotIn("The access token", payload["error"])
+
+    def test_admin_can_save_ma_connection_without_exposing_saved_token(self):
+        credentials_file = Path(self.tempdir.name) / "private" / "ma-credentials.json"
+        self.httpd.ma_catalog = MusicAssistantCatalog(credentials_file)
+        token = "admin-generated-secret-token"
+        with mock.patch.object(MusicAssistantCatalog, "_verify_connection",
+                               return_value=True):
+            request = urllib.request.Request(
+                self.base + "/api/ma/config",
+                data=json.dumps({"base_url": "http://127.0.0.1:8095",
+                                 "access_token": token}).encode(),
+                headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(request, timeout=2) as response:
+                payload = json.loads(response.read())
+        self.assertTrue(payload["ok"])
+        self.assertNotIn(token, json.dumps(payload))
+        self.assertEqual(credentials_file.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(credentials_file.read_text())["access_token"], token)
+
+        with mock.patch.object(MusicAssistantCatalog, "_test_active_connection"):
+            with urllib.request.urlopen(self.base + "/api/ma/config", timeout=2) as response:
+                current = json.loads(response.read())
+        self.assertTrue(current["configured"])
+        self.assertTrue(current["connected"])
+        self.assertEqual(current["base_url"], "http://127.0.0.1:8095")
+        self.assertNotIn("access_token", current)
+
+    def test_ma_setup_accepts_account_credentials_and_keeps_password_out_of_response(self):
+        class LoginCatalog(MusicAssistantCatalog):
+            def configure_with_login(self, base_url, username, password):
+                self.login_args = (base_url, username, password)
+                return {"ok": True, "configured": True, "base_url": base_url}
+
+        catalog = LoginCatalog(Path(self.tempdir.name) / "private" / "ma-credentials.json")
+        self.httpd.ma_catalog = catalog
+        password = "temporary-ma-password"
+        request = urllib.request.Request(
+            self.base + "/api/ma/config",
+            data=json.dumps({"base_url": "http://127.0.0.1:8095",
+                             "username": "xiaorui", "password": password}).encode(),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(request, timeout=2) as response:
+            payload = json.loads(response.read())
+        self.assertTrue(payload["ok"])
+        self.assertEqual(catalog.login_args,
+                         ("http://127.0.0.1:8095", "xiaorui", password))
+        self.assertNotIn(password, json.dumps(payload))
+
+    def test_ma_login_saves_only_the_minted_token(self):
+        credentials_file = Path(self.tempdir.name) / "private" / "ma-credentials.json"
+        catalog = MusicAssistantCatalog(credentials_file)
+        client = mock.Mock()
+        client.create_long_lived_token.return_value = "minted-device-token"
+        with mock.patch.object(catalog, "_client", return_value=(client, None)), \
+                mock.patch.object(catalog, "_verify_connection") as verify:
+            result = catalog.configure_with_login(
+                "http://127.0.0.1:8095", "xiaorui", "one-time-password")
+        self.assertTrue(result["ok"])
+        client.create_long_lived_token.assert_called_once_with(
+            "http://127.0.0.1:8095", "xiaorui", "one-time-password")
+        verify.assert_called_once_with("http://127.0.0.1:8095", "minted-device-token")
+        saved = json.loads(credentials_file.read_text())
+        self.assertEqual(saved, {"base_url": "http://127.0.0.1:8095",
+                                 "access_token": "minted-device-token"})
+        self.assertEqual(credentials_file.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(credentials_file.parent.stat().st_mode & 0o777, 0o700)
+
+    def test_ma_library_preserves_provider_metadata_and_has_more_pagination(self):
+        catalog = MusicAssistantCatalog(Path(self.tempdir.name) / "private" / "ma.json")
+        client = mock.Mock()
+        client.browse.return_value = [
+            {"media_type": "track", "uri": "qqmusic://track/1", "name": "晴天",
+             "duration": 269, "artists": [{"name": "周杰伦"}],
+             "album": {"name": "叶惠美"}},
+            {"media_type": "track", "uri": "netease://track/2", "name": "稻香",
+             "duration": 223, "artists": [{"name": "周杰伦"}],
+             "album": {"name": "魔杰座"}},
+            {"media_type": "track", "uri": "qqmusic://track/3", "name": "晴天现场",
+             "duration": 280},
+        ]
+        with mock.patch.object(catalog, "_client", return_value=(client, None)):
+            page = catalog.library(offset=0, limit=2)
+        self.assertEqual([item["source"] for item in page["tracks"]],
+                         ["QQ 音乐", "网易云音乐"])
+        self.assertEqual(page["tracks"][0]["duration_seconds"], 269)
+        self.assertTrue(page["has_more"])
+        self.assertIsNone(page["total"])
+        client.browse.assert_called_once_with(None, query="", offset=0, limit=3)
+
+    def test_invalid_ma_token_does_not_replace_existing_connection(self):
+        credentials_file = Path(self.tempdir.name) / "private" / "ma-credentials.json"
+        self.httpd.ma_catalog = MusicAssistantCatalog(credentials_file)
+        self.httpd.ma_catalog.credentials_path.parent.mkdir(mode=0o700, parents=True)
+        credentials_file.write_text(json.dumps({"base_url": "http://old:8095",
+                                                "access_token": "working-token"}))
+        credentials_file.chmod(0o600)
+        with mock.patch.object(MusicAssistantCatalog, "_verify_connection",
+                               side_effect=RuntimeError(
+                                   "Music Assistant: The access token is invalid or has expired.")):
+            request = urllib.request.Request(
+                self.base + "/api/ma/config",
+                data=json.dumps({"base_url": "http://127.0.0.1:8095",
+                                 "access_token": "invalid-token"}).encode(),
+                headers={"Content-Type": "application/json"}, method="POST")
+            with self.assertRaises(urllib.error.HTTPError) as raised:
+                urllib.request.urlopen(request, timeout=2)
+        self.assertEqual(raised.exception.code, 400)
+        payload = json.loads(raised.exception.read())
+        self.assertIn("访问令牌无效或已过期", payload["error"])
+        saved = json.loads(credentials_file.read_text())
+        self.assertEqual(saved["access_token"], "working-token")
+        self.assertEqual(saved["base_url"], "http://old:8095")
+
+    def test_ma_client_prefers_ui_saved_credentials_over_legacy_environment(self):
+        credentials_file = Path(self.tempdir.name) / "private" / "ma-credentials.json"
+        credentials_file.parent.mkdir(mode=0o700, parents=True)
+        credentials_file.write_text(json.dumps({"base_url": "http://ma-board:8095",
+                                                "access_token": "ui-saved-token"}))
+        credentials_file.chmod(0o600)
+        with mock.patch.dict("os.environ", {
+                "XR_MA_CREDENTIALS_FILE": str(credentials_file),
+                "XR_MA_GATEWAY_SERVER": str(ROOT / "board-server" / "pkg"),
+                "XR_MA_URL": "http://old-host:8095",
+                "XR_MA_ACCESS_TOKEN": "stale-environment-token"}):
+            catalog = MusicAssistantCatalog(credentials_file)
+            _client, conn = catalog._client()
+            from core.utils import music_assistant
+            effective = music_assistant._get_config(conn)
+        plugin = conn.config["plugins"]["music_assistant"]
+        self.assertEqual(plugin["base_url"], "http://ma-board:8095")
+        self.assertEqual(plugin["access_token"], "ui-saved-token")
+        self.assertEqual(effective["url"], "http://ma-board:8095")
+        self.assertEqual(effective["token"], "ui-saved-token")
+
+    def test_invalid_local_voice_song_does_not_interrupt_ma_playback(self):
+        self.httpd.ma_catalog.active = True
+        request = urllib.request.Request(self.base + "/api/voice",
+            data=json.dumps({"action": "play", "query": "这首不存在"}).encode(),
+            headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=2) as response:
+                result = json.loads(response.read())
+        except urllib.error.HTTPError as response:
+            result = json.loads(response.read())
+        self.assertFalse(result["ok"])
+        self.assertTrue(self.httpd.ma_catalog.active)
+        self.assertEqual(self.httpd.ma_catalog.controls, [])
+        self.assertEqual(self.httpd.ma_catalog.status_calls, 0)
+
+    def test_local_voice_queue_hands_off_from_ma_only_once(self):
+        self.httpd.ma_catalog.active = True
+        request = urllib.request.Request(self.base + "/api/voice",
+            data=json.dumps({"action": "play_queue",
+                             "track_ids": [self.httpd.library.track["id"]],
+                             "index": 0}).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=2) as response:
+            result = json.loads(response.read())
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.httpd.ma_catalog.status_calls, 1)
+        self.assertEqual(self.httpd.ma_catalog.controls, [("stop", None)])
+
+    def test_ma_configuration_rejects_unpaired_browser(self):
+        self.httpd.pairing_auth = PairingAuth(Path(self.tempdir.name) / "pair-state.json",
+                                              Path(self.tempdir.name) / "pair-code.json")
+        request = urllib.request.Request(
+            self.base + "/api/ma/config",
+            data=json.dumps({"base_url": "http://127.0.0.1:8095",
+                             "access_token": "secret"}).encode(),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            urllib.request.urlopen(request, timeout=2)
+        self.assertEqual(raised.exception.code, 401)
+
     def test_voice_play_uses_shared_queue_and_only_online_players(self):
         self.transport.status["server"]["groups"][0]["clients"][0]["config"]["volume"]["percent"] = 20
+        self.httpd.ma_catalog.active = True
         request = urllib.request.Request(self.base + "/api/voice",
             data=json.dumps({"action": "play", "query": "sample"}).encode(),
             headers={"Content-Type": "application/json"})
@@ -557,6 +851,8 @@ class MusicUiHttpTests(unittest.TestCase):
             result = json.loads(response.read())
         self.assertTrue(result["ok"], result)
         self.assertIn("同步播放", result["response"])
+        self.assertIn(("stop", None), self.httpd.ma_catalog.controls)
+        self.assertFalse(self.httpd.ma_catalog.active)
         self.assertEqual(self.httpd.music_queue["state"], "playing")
         self.assertEqual(self.httpd.music_queue["track_ids"], [self.httpd.library.track["id"]])
         self.assertEqual(self.httpd.music_queue["players"], ["aa:bb:cc:dd:ee:01"])
@@ -575,6 +871,21 @@ class MusicUiHttpTests(unittest.TestCase):
         self.assertEqual(self.httpd.music_queue["state"], "playing")
         self.assertEqual(self.httpd.library.paused, [self.httpd.library.track["id"]])
         self.assertEqual(self.httpd.library.resumed, [self.httpd.library.track["id"]])
+
+    def test_voice_play_does_not_ignore_expired_ma_token_during_handoff(self):
+        def expired_status():
+            raise RuntimeError("Music Assistant: The access token is invalid or has expired.")
+        self.httpd.ma_catalog.status = expired_status
+        request = urllib.request.Request(self.base + "/api/voice",
+            data=json.dumps({"action": "play", "query": "sample"}).encode(),
+            headers={"Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            urllib.request.urlopen(request, timeout=2)
+        self.assertEqual(raised.exception.code, 400)
+        result = json.loads(raised.exception.read())
+        self.assertFalse(result["ok"])
+        self.assertIn("更新设备连接配置", result["error"])
+        self.assertEqual(self.httpd.library.started, [])
 
     def test_voice_play_partial_genre_asr_falls_back_to_random_track(self):
         self.transport.status["server"]["groups"][0]["clients"][0]["config"]["volume"]["percent"] = 20
@@ -899,6 +1210,33 @@ class MusicUiHttpTests(unittest.TestCase):
         self.assertTrue(self.httpd.music_active_file.exists())
         sessions = self.httpd.session.handle({"op": "sessions.list"})["sessions"]
         self.assertEqual(sessions[0]["track_title"], "sample.wav")
+
+    def test_local_play_stops_active_ma_before_starting_snapcast_stream(self):
+        self.httpd.ma_catalog.active = True
+        body = json.dumps({"op": "library.play", "track_id": "a" * 20,
+                           "players": ["aa:bb:cc:dd:ee:01"]}).encode()
+        req = urllib.request.Request(self.base + "/api", data=body,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=2) as response:
+            result = json.loads(response.read())
+        self.assertTrue(result["ok"], result)
+        self.assertIn(("stop", None), self.httpd.ma_catalog.controls)
+        self.assertFalse(self.httpd.ma_catalog.active)
+        self.assertEqual(self.httpd.library.started, ["a" * 20])
+
+    def test_local_play_does_not_start_when_ma_status_cannot_be_authenticated(self):
+        def expired_status():
+            raise RuntimeError("Music Assistant: The access token is invalid or has expired.")
+        self.httpd.ma_catalog.status = expired_status
+        body = json.dumps({"op": "library.play", "track_id": "a" * 20,
+                           "players": ["aa:bb:cc:dd:ee:01"]}).encode()
+        req = urllib.request.Request(self.base + "/api", data=body,
+                                     headers={"Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            urllib.request.urlopen(req, timeout=2)
+        self.assertEqual(raised.exception.code, 400)
+        self.assertIn("Music Assistant", raised.exception.read().decode())
+        self.assertEqual(self.httpd.library.started, [])
 
     def test_music_play_uses_existing_volume_without_startup_cap(self):
         player = self.transport.status["server"]["groups"][0]["clients"][0]

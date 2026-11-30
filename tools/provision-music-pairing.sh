@@ -11,7 +11,6 @@ usage: provision-music-pairing.sh --serial ADB_SERIAL [options]
 Options:
   --serial SERIAL       Explicit ADB serial for the 4G music-server board
   --hostname HOST       QR hostname (default: xiaorui-music.local)
-  --ip ADDRESS          Board IPv4 (read from eth0 when deploying)
   --ca-dir DIR          Persistent CA key directory (default: OUTPUT_DIR/ca)
   --output-dir DIR      Certificates / public CA output (default: .local-provisioning)
   --generate-only       Generate certificates without contacting a board
@@ -21,7 +20,6 @@ EOF
 
 SERIAL=
 HOSTNAME=xiaorui-music.local
-BOARD_IP=
 GENERATE_ONLY=0
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
@@ -32,7 +30,6 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --serial) [ "$#" -ge 2 ] || usage; SERIAL=$2; shift 2 ;;
         --hostname) [ "$#" -ge 2 ] || usage; HOSTNAME=$2; shift 2 ;;
-        --ip) [ "$#" -ge 2 ] || usage; BOARD_IP=$2; shift 2 ;;
         --ca-dir) [ "$#" -ge 2 ] || usage; CA_DIR=$2; shift 2 ;;
         --output-dir) [ "$#" -ge 2 ] || usage; OUTPUT_DIR=$2; shift 2 ;;
         --generate-only) GENERATE_ONLY=1; shift ;;
@@ -52,13 +49,6 @@ if [ "$GENERATE_ONLY" -eq 0 ]; then
     adb -s "$SERIAL" get-state 2>/dev/null | grep -qx device || {
         echo "device unavailable: $SERIAL" >&2; exit 2;
     }
-    if [ -z "$BOARD_IP" ]; then
-        BOARD_IP=$(adb -s "$SERIAL" shell 'ifconfig eth0' 2>/dev/null |
-            sed -n 's/.*inet addr:\([0-9.][0-9.]*\).*/\1/p' | tr -d '\r' | head -1)
-    fi
-    case "$BOARD_IP" in
-        ''|*[!0-9.]*|*..*) echo "could not determine board IPv4; pass --ip" >&2; exit 2 ;;
-    esac
 fi
 
 command -v openssl >/dev/null 2>&1 || { echo "openssl is required" >&2; exit 2; }
@@ -108,9 +98,6 @@ authorityKeyIdentifier=keyid,issuer
 [san]
 DNS.1=$HOSTNAME
 EOF_EXT
-if [ -n "$BOARD_IP" ]; then
-    printf 'IP.1=%s\n' "$BOARD_IP" >>"$TMP/leaf.ext"
-fi
 umask 077
 openssl req -new -newkey rsa:2048 -sha256 -nodes \
     -keyout "$LEAF_KEY" -out "$TMP/music-ui.csr" \
@@ -132,13 +119,13 @@ if [ "$GENERATE_ONLY" -eq 0 ]; then
     adb -s "$SERIAL" shell "chmod 644 '$REMOTE_TLS/music-ui.crt.new' && chmod 600 '$REMOTE_TLS/music-ui.key.new' && mv '$REMOTE_TLS/music-ui.crt.new' '$REMOTE_TLS/music-ui.crt' && mv '$REMOTE_TLS/music-ui.key.new' '$REMOTE_TLS/music-ui.key'"
 
     adb -s "$SERIAL" pull "$REMOTE/service.env" "$TMP/service.env" >/dev/null
-    python3 - "$TMP/service.env" "$HOSTNAME" "$BOARD_IP" <<'PY'
+    python3 - "$TMP/service.env" "$HOSTNAME" <<'PY'
 import pathlib
 import re
 import sys
 
 path = pathlib.Path(sys.argv[1])
-hostname, board_ip = sys.argv[2:]
+hostname = sys.argv[2]
 settings = {
     "XR_MUSIC_UI": "1",
     "XR_MUSIC_UI_BIND": "0.0.0.0",
@@ -147,7 +134,7 @@ settings = {
     "XR_MUSIC_UI_PAIRING_STATE": "/data/xiaorui/snapcast/music-state/pairing.json",
     "XR_MUSIC_UI_PAIRING_CODE": "/data/xiaorui/snapcast/music-state/pairing-code.json",
     "XR_MUSIC_UI_PUBLIC_URL": f"https://{hostname}:8765",
-    "XR_MUSIC_UI_ALLOWED_HOSTS": f"{hostname},{board_ip}",
+    "XR_MUSIC_UI_ALLOWED_HOSTS": hostname,
     "XR_MUSIC_MDNS_ALIAS": hostname,
     "XR_MDNS_PYTHON": "/data/gwvenv/bin/python",
     "XR_MDNS_HELPER": "/data/xiaorui-server/mdns-ha.py",

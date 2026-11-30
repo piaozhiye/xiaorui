@@ -11,7 +11,6 @@
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
-#include <lvgl/src/widgets/lv_arc.h>
 
 #include <lvgl/src/extra/libs/freetype/lv_freetype.h>
 #include "third_party/lvgl/include/lvgl/src/extra/libs/qrcode/qrcodegen.h"
@@ -32,16 +31,26 @@ static lv_obj_t *conversation_page;
 static lv_obj_t *settings_page;
 static lv_obj_t *music_page;
 static lv_obj_t *music_library_page;
+static lv_obj_t *app_header;
+static lv_obj_t *navigation_bar;
 static lv_obj_t *music_library_list;
 static lv_obj_t *music_library_hint;
+static lv_obj_t *music_library_local_tab;
+static lv_obj_t *music_library_ma_tab;
+static bool music_library_ma;
+static bool music_current_ma;
 static lv_obj_t *music_empty_card;
 static lv_obj_t *music_empty_title;
 static lv_obj_t *music_empty_detail;
 static lv_obj_t *music_now_label;
 static lv_obj_t *music_home_art;
 static lv_obj_t *music_player_art;
+static lv_obj_t *music_back_button;
+static lv_obj_t *music_player_heading;
+static lv_obj_t *music_more_button;
 static lv_obj_t *music_track_rows[XR_MUSIC_LIBRARY_CAP];
 static lv_obj_t *music_track_marks[XR_MUSIC_LIBRARY_CAP];
+static lv_obj_t *music_track_duration_labels[XR_MUSIC_LIBRARY_CAP];
 static xr_music_track_t music_tracks[XR_MUSIC_LIBRARY_CAP];
 static unsigned long music_track_count;
 static lv_obj_t *music_status_label;
@@ -50,7 +59,14 @@ static lv_obj_t *music_library_status_label;
 static lv_obj_t *music_home_state_label;
 static lv_obj_t *music_title_label;
 static lv_obj_t *music_subtitle_label;
-static lv_obj_t *music_play_caption;
+static lv_obj_t *music_play_icon;
+static lv_obj_t *music_previous_icon;
+static lv_obj_t *music_next_icon;
+static bool music_transport_icon_playing;
+#define XR_TRANSPORT_ICON_SIZE 64
+static lv_color32_t music_play_icon_pixels[XR_TRANSPORT_ICON_SIZE * XR_TRANSPORT_ICON_SIZE];
+static lv_color32_t music_previous_icon_pixels[XR_TRANSPORT_ICON_SIZE * XR_TRANSPORT_ICON_SIZE];
+static lv_color32_t music_next_icon_pixels[XR_TRANSPORT_ICON_SIZE * XR_TRANSPORT_ICON_SIZE];
 static lv_obj_t *music_elapsed_label;
 static lv_obj_t *music_duration_label;
 static lv_obj_t *music_progress_bar;
@@ -66,49 +82,65 @@ static int music_seek_origin_slider_value;
 static char music_seek_response[XR_MUSIC_TEXT_CAP];
 static xr_music_status_t music_seek_status;
 static lv_obj_t *music_volume_label;
+static lv_obj_t *music_volume_percent_label;
 static lv_obj_t *music_volume_slider;
 static lv_obj_t *music_previous_button;
 static lv_obj_t *music_next_button;
 static lv_obj_t *music_toggle_button;
 static lv_obj_t *music_library_return_button;
 #define XR_MUSIC_VIS_BARS 64
-#define XR_MUSIC_WAVE_LINES 48
 static lv_obj_t *music_visualizer_bars[XR_MUSIC_VIS_BARS];
 static lv_point_t music_visualizer_points[XR_MUSIC_VIS_BARS][2];
 static float music_visualizer_levels[XR_MUSIC_VIS_BARS];
-static float music_visualizer_unit_x[XR_MUSIC_VIS_BARS];
-static float music_visualizer_unit_y[XR_MUSIC_VIS_BARS];
 static lv_obj_t *music_visualizer_glow;
-static lv_obj_t *music_center_pulse;
-static lv_obj_t *music_center_arc;
 static lv_obj_t *music_tempo_pill;
 static lv_obj_t *music_tempo_label;
-static lv_obj_t *music_inner_wave_lines[XR_MUSIC_WAVE_LINES];
-static lv_point_t music_inner_wave_points[XR_MUSIC_WAVE_LINES][2];
-static float music_inner_wave_levels[XR_MUSIC_WAVE_LINES];
-static float music_inner_wave_unit_x[XR_MUSIC_WAVE_LINES];
-static float music_inner_wave_unit_y[XR_MUSIC_WAVE_LINES];
-static lv_color32_t music_art_large[500 * 500];
+static lv_color32_t music_art_large[956 * 620];
 static lv_color32_t music_art_small[220 * 220];
+static bool music_art_loaded;
 static xr_beat_client_t beat_client = {.fd = -1, .wire = NULL};
 static xr_beat_frame_t last_beat_frame;
 static uint64_t last_music_poll_ms;
 static uint64_t last_beat_retry_ms;
+static pthread_mutex_t music_ma_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t music_ma_status_thread;
+static bool music_ma_status_thread_started;
+static bool music_ma_status_thread_stop;
+static bool music_ma_status_cache_ready;
+static xr_music_status_t music_ma_cached_status;
+static uint64_t music_ma_cache_updated_ms;
+static uint64_t music_ma_transition_started_ms;
 static int music_volume = 35;
-static uint32_t music_last_beat_seq;
-static uint64_t music_beat_started_ms;
-static float music_beat_strength;
 static bool music_visible;
 static bool music_library_online;
 static char current_music_status[XR_MUSIC_TEXT_CAP];
+static uint64_t monotonic_ms(void);
+static bool music_status_is_active(const xr_music_status_t *status);
+static bool music_status_should_use_ma(const xr_music_status_t *ma_status,
+                                      const xr_music_status_t *local_status,
+                                      bool ma_fresh, bool ma_was_selected);
+static void music_status_advance_position(xr_music_status_t *status,
+                                          double now_epoch_seconds);
+static xr_music_status_t music_status_hold_transition(
+    const xr_music_status_t *previous, const xr_music_status_t *incoming,
+    uint64_t *transition_started_ms, uint64_t now_ms);
 static lv_obj_t *state_label;
 static lv_obj_t *state_dot;
 static lv_obj_t *state_chip;
 static lv_obj_t *connection_label;
+static lv_obj_t *home_soundscape_card;
+static lv_obj_t *home_soundscape_hint;
+static lv_obj_t *home_soundscape_lines[3];
+static lv_point_t home_soundscape_points[3][41];
+static lv_obj_t *home_playing_card;
+static lv_obj_t *home_playing_title;
+static lv_obj_t *home_playing_status;
+static lv_obj_t *home_playing_detail;
 static lv_obj_t *question_label;
 static lv_obj_t *answer_label;
 static lv_obj_t *question_card;
 static lv_obj_t *voice_suggestions;
+static lv_obj_t *voice_suggestion_cards[3];
 static lv_obj_t *clock_label;
 static lv_obj_t *volume_slider;
 static lv_obj_t *volume_label;
@@ -118,13 +150,17 @@ static lv_obj_t *stop_button;
 static lv_obj_t *answer_card;
 static lv_obj_t *navigation_items[3];
 static lv_obj_t *navigation_marks[3];
+static lv_obj_t *navigation_underlines[3];
+static lv_obj_t *navigation_home_lines[5];
+static lv_point_t navigation_home_points[5][2] = {
+    {{160, 47}, {180, 25}}, {{180, 25}, {200, 47}},
+    {{164, 43}, {164, 67}}, {{196, 43}, {196, 67}},
+    {{164, 67}, {196, 67}},
+};
 static int active_navigation = 0;
 static lv_obj_t *greeting_label;
 static lv_obj_t *date_label;
 static lv_obj_t *exit_caption;
-static lv_obj_t *halo;
-static lv_obj_t *voice_face;
-static lv_obj_t *voice_mouth;
 static lv_obj_t *voice_meter_fill;
 static lv_obj_t *service_label;
 static lv_obj_t *detail_volume;
@@ -133,12 +169,12 @@ static lv_obj_t *memory_caption;
 static lv_obj_t *pairing_qr_canvas;
 static lv_obj_t *pairing_code_label;
 static lv_obj_t *pairing_url_label;
+static lv_obj_t *pairing_hint_label;
 static lv_obj_t *pairing_refresh_button;
 static lv_obj_t *uptime_label;
 static lv_obj_t *uptime_caption;
 static lv_obj_t *platform_label;
 static lv_obj_t *diagnostics_toggle;
-static lv_obj_t *eyes[2];
 static bool settings_visible;
 static bool diagnostics_expanded;
 static bool demo;
@@ -154,11 +190,6 @@ static const char *font_path_used;
 static uint32_t displayed_state = UINT32_MAX;
 static int displayed_hour = -1;
 static int ui_level;
-static uint32_t displayed_eye_color;
-static uint32_t displayed_ring_color;
-static uint32_t displayed_face_color;
-static uint32_t displayed_mouth_color;
-static int displayed_mouth_height = -1;
 static uint64_t started_ms;
 static uint64_t last_memory_ms;
 static uint64_t last_pairing_refresh_ms;
@@ -182,14 +213,16 @@ static void clear_music_track_widgets(void) {
     for (unsigned long index = 0; index < XR_MUSIC_LIBRARY_CAP; ++index) {
         music_track_rows[index] = NULL;
         music_track_marks[index] = NULL;
+        music_track_duration_labels[index] = NULL;
     }
 }
 
 static void update_music_visualizer(const uint32_t *bands, uint32_t energy,
                                     bool active) {
-    const int center_x = 540;
-    const int center_y = 560;
-    const float inner_radius = 300.0f;
+    const int left = 72;
+    const int right = 1008;
+    const int baseline = 930;
+    const int max_height = 66;
     for (int index = 0; index < XR_MUSIC_VIS_BARS; ++index) {
         float target = 0.0f;
         float raw = 0.0f;
@@ -202,19 +235,17 @@ static void update_music_visualizer(const uint32_t *bands, uint32_t energy,
             float b = (float)bands[right];
             raw = a + (b - a) * fraction;
             if (raw > 255.0f) raw = 255.0f;
-            target = 7.0f + raw * 86.0f / 255.0f;
+            target = 5.0f + raw * max_height / 255.0f;
         }
         /* 快速响应瞬态，较慢回落，既跟随节拍又避免频谱抖成噪点。 */
         float smoothing = target > music_visualizer_levels[index] ? 0.72f : 0.18f;
         music_visualizer_levels[index] +=
             (target - music_visualizer_levels[index]) * smoothing;
-        float outer_radius = inner_radius + music_visualizer_levels[index];
+        int x = left + index * (right - left) / (XR_MUSIC_VIS_BARS - 1);
         music_visualizer_points[index][0] = (lv_point_t){
-            center_x + (int)(music_visualizer_unit_x[index] * inner_radius),
-            center_y + (int)(music_visualizer_unit_y[index] * inner_radius)};
+            x, baseline};
         music_visualizer_points[index][1] = (lv_point_t){
-            center_x + (int)(music_visualizer_unit_x[index] * outer_radius),
-            center_y + (int)(music_visualizer_unit_y[index] * outer_radius)};
+            x, baseline - (int)music_visualizer_levels[index]};
         if (music_visualizer_bars[index]) {
             lv_line_set_points(music_visualizer_bars[index],
                                music_visualizer_points[index], 2);
@@ -224,130 +255,34 @@ static void update_music_visualizer(const uint32_t *bands, uint32_t energy,
         }
     }
     if (music_visualizer_glow) {
-        int opacity = active ? 28 + (int)(energy * 112 / 255) : 10;
+        int opacity = active ? 10 + (int)(energy * 38 / 255) : 4;
         lv_obj_set_style_bg_opa(music_visualizer_glow, (lv_opa_t)opacity, 0);
     }
 }
 
-/* Turn the plugin's beat marker, tempo, tonal balance, and waveform into a
- * restrained center-label animation. The EQ bars remain driven by bands. */
+/* Beat, tonal balance and bass update the outer halo while the bands animate. */
 static void update_music_center(const xr_beat_frame_t *frame, bool active,
                                 uint64_t now_ms) {
-    if (!music_center_pulse)
+    (void)now_ms;
+    if (!music_tempo_pill || !music_tempo_label)
         return;
     if (!active || !frame) {
-        lv_obj_add_flag(music_center_pulse, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_style_transform_zoom(music_center_pulse, 256, 0);
-        if (music_center_arc)
-            lv_obj_add_flag(music_center_arc, LV_OBJ_FLAG_HIDDEN);
-        if (music_tempo_pill)
-            lv_obj_add_flag(music_tempo_pill, LV_OBJ_FLAG_HIDDEN);
-        if (music_tempo_label)
-            lv_obj_add_flag(music_tempo_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(music_tempo_pill, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(music_tempo_label, LV_OBJ_FLAG_HIDDEN);
     } else {
-        lv_obj_clear_flag(music_center_pulse, LV_OBJ_FLAG_HIDDEN);
-        if (music_center_arc)
-            lv_obj_clear_flag(music_center_arc, LV_OBJ_FLAG_HIDDEN);
-        if (music_tempo_label) {
+        if (frame->bpm_x10 >= 300 && frame->bpm_x10 <= 3000) {
             char tempo[24];
-            if (frame->bpm_x10 >= 300 && frame->bpm_x10 <= 3000) {
-                if (frame->bpm_x10 % 10)
-                    snprintf(tempo, sizeof(tempo), "%.1f BPM",
-                             frame->bpm_x10 / 10.0);
-                else
-                    snprintf(tempo, sizeof(tempo), "%u BPM", frame->bpm_x10 / 10);
-                lv_label_set_text(music_tempo_label, tempo);
-                if (music_tempo_pill)
-                    lv_obj_clear_flag(music_tempo_pill, LV_OBJ_FLAG_HIDDEN);
-                lv_obj_clear_flag(music_tempo_label, LV_OBJ_FLAG_HIDDEN);
-            } else {
-                if (music_tempo_pill)
-                    lv_obj_add_flag(music_tempo_pill, LV_OBJ_FLAG_HIDDEN);
-                lv_obj_add_flag(music_tempo_label, LV_OBJ_FLAG_HIDDEN);
-            }
-        }
-
-        if (frame->beat_seq != music_last_beat_seq) {
-            music_last_beat_seq = frame->beat_seq;
-            music_beat_started_ms = now_ms;
-            music_beat_strength = 0.22f + (float)frame->bass * 0.78f / 255.0f;
-        }
-        uint64_t pulse_duration = frame->bpm_x10
-            ? UINT64_C(168000) / frame->bpm_x10 : UINT64_C(180);
-        if (pulse_duration < 90) pulse_duration = 90;
-        if (pulse_duration > 360) pulse_duration = 360;
-        uint64_t age = now_ms >= music_beat_started_ms
-            ? now_ms - music_beat_started_ms : pulse_duration;
-        float envelope = age < pulse_duration
-            ? 1.0f - (float)age / (float)pulse_duration : 0.0f;
-
-        int wave_peak = 0;
-        for (int index = 0; index < XR_BEAT_WAVE_N; ++index) {
-            int sample = frame->wave[index];
-            if (sample < 0) sample = -sample;
-            if (sample > wave_peak) wave_peak = sample;
-        }
-        int wave_level = wave_peak * 255 / 32767;
-        int zoom = 256 + (int)(envelope * music_beat_strength *
-                                  (24.0f + (float)frame->bass * 24.0f / 255.0f)) +
-                   wave_level * 5 / 255;
-        lv_obj_set_style_transform_zoom(music_center_pulse, zoom, 0);
-        uint32_t ring_color = mix_color(0x68cfc4, 0xf0b96f,
-                                        (int)frame->treble * 100 / 255);
-        lv_obj_set_style_border_color(music_center_pulse,
-                                      lv_color_hex(ring_color), 0);
-        lv_obj_set_style_border_opa(music_center_pulse,
-                                     (lv_opa_t)(80 + frame->mid * 150 / 255), 0);
-        if (music_center_arc) {
-            /* The short orbit chases continuously and receives a phase nudge
-             * on each beat, adding motion without filling the center disk. */
-            uint16_t rotation = (uint16_t)((now_ms * 24 / 1000 +
-                                             (uint64_t)frame->beat_seq * 31) % 360);
-            lv_arc_set_rotation(music_center_arc, rotation);
-            lv_arc_set_angles(music_center_arc, 0,
-                              (uint16_t)(54 + frame->bass * 68 / 255));
-            lv_obj_set_style_arc_color(music_center_arc,
-                                       lv_color_hex(ring_color), LV_PART_INDICATOR);
-            lv_obj_set_style_arc_opa(music_center_arc,
-                (lv_opa_t)(132 + frame->energy * 123 / 255), LV_PART_INDICATOR);
-            lv_obj_set_style_arc_width(music_center_arc,
-                (uint8_t)(4 + frame->mid * 4 / 255), LV_PART_INDICATOR);
-        }
-
-        for (int index = 0; index < XR_MUSIC_WAVE_LINES; ++index) {
-            int sample = frame->wave[index * XR_BEAT_WAVE_N /
-                                      XR_MUSIC_WAVE_LINES];
-            if (sample < 0) sample = -sample;
-            float target = 2.0f + (float)sample * 22.0f / 32767.0f;
-            float smoothing = target > music_inner_wave_levels[index] ? 0.72f : 0.2f;
-            music_inner_wave_levels[index] +=
-                (target - music_inner_wave_levels[index]) * smoothing;
-            const float inner_radius = 107.0f;
-            float outer_radius = inner_radius + music_inner_wave_levels[index];
-            music_inner_wave_points[index][0] = (lv_point_t){
-                540 + (int)(music_inner_wave_unit_x[index] * inner_radius),
-                560 + (int)(music_inner_wave_unit_y[index] * inner_radius)};
-            music_inner_wave_points[index][1] = (lv_point_t){
-                540 + (int)(music_inner_wave_unit_x[index] * outer_radius),
-                560 + (int)(music_inner_wave_unit_y[index] * outer_radius)};
-            if (music_inner_wave_lines[index]) {
-                lv_line_set_points(music_inner_wave_lines[index],
-                                   music_inner_wave_points[index], 2);
-                lv_obj_set_style_line_width(music_inner_wave_lines[index],
-                                            1 + (int)frame->mid * 2 / 255, 0);
-                lv_obj_set_style_line_opa(music_inner_wave_lines[index],
-                    (lv_opa_t)(40 + sample * 140 / 32767 + frame->mid * 55 / 255), 0);
-                lv_obj_set_style_line_color(music_inner_wave_lines[index],
-                    lv_color_hex(visualizer_color(index * XR_MUSIC_VIS_BARS /
-                                                  XR_MUSIC_WAVE_LINES)), 0);
-            }
-        }
-    }
-    if (!active || !frame) {
-        for (int index = 0; index < XR_MUSIC_WAVE_LINES; ++index) {
-            music_inner_wave_levels[index] *= 0.45f;
-            if (music_inner_wave_lines[index])
-                lv_obj_set_style_line_opa(music_inner_wave_lines[index], LV_OPA_0, 0);
+            if (frame->bpm_x10 % 10)
+                snprintf(tempo, sizeof(tempo), "%.1f BPM",
+                         frame->bpm_x10 / 10.0);
+            else
+                snprintf(tempo, sizeof(tempo), "%u BPM", frame->bpm_x10 / 10);
+            lv_label_set_text(music_tempo_label, tempo);
+            lv_obj_clear_flag(music_tempo_pill, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(music_tempo_label, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(music_tempo_pill, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(music_tempo_label, LV_OBJ_FLAG_HIDDEN);
         }
     }
 }
@@ -359,7 +294,8 @@ static void set_music_library_connection(bool online) {
                                   lv_color_hex(online ? 0x31d4c1 : 0xe2a66f), 0);
     if (music_library_status_label)
         lv_label_set_text(music_library_status_label,
-                          online ? "本地曲库 · 在线" : "本地曲库 · 未连接");
+                          online ? (music_library_ma ? "MA 曲库 · 在线" : "本地曲库 · 在线")
+                                 : (music_library_ma ? "MA 曲库 · 未连接" : "本地曲库 · 未连接"));
 }
 
 static bool music_response_has_track(const char *response) {
@@ -385,13 +321,15 @@ static void set_music_session_display(const char *response, bool service_online)
     const bool playing = has_track && !paused && !starting && !completed && !failed;
     char title[XR_MUSIC_TEXT_CAP];
     const char *state = "准备就绪";
-    const char *subtitle = "从本地曲库选一首开始播放";
+    const char *subtitle = music_current_ma ? "Music Assistant · 等待播放"
+                                           : "从本地曲库选一首开始播放";
     char queue_subtitle[80];
 
     if (!service_online) {
         snprintf(title, sizeof(title), "音乐服务暂不可用");
         state = "服务离线";
-        subtitle = "检查本机音乐服务后重试";
+        subtitle = music_current_ma ? "检查 Music Assistant 服务后重试"
+                                    : "检查本机音乐服务后重试";
     } else if (!has_track) {
         snprintf(title, sizeof(title), "还没有选择歌曲");
     } else {
@@ -410,7 +348,8 @@ static void set_music_session_display(const char *response, bool service_online)
         title[length] = '\0';
         if (paused) {
             state = "已暂停";
-            subtitle = "Snapcast · 等待继续播放";
+            subtitle = music_current_ma ? "Music Assistant · 等待继续播放"
+                                        : "Snapcast · 等待继续播放";
         } else if (completed) {
             state = "播放完成";
             subtitle = "队列已播放完毕";
@@ -419,16 +358,19 @@ static void set_music_session_display(const char *response, bool service_online)
             subtitle = "请从音乐曲库重新播放";
         } else if (starting) {
             state = "正在启动";
-            subtitle = "Snapcast · 正在连接播放设备";
+            subtitle = music_current_ma ? "Music Assistant · 正在连接播放设备"
+                                        : "Snapcast · 正在连接播放设备";
         } else if (playing) {
             state = "正在播放";
-            subtitle = "Snapcast · 多房间同步播放";
+            subtitle = music_current_ma ? "Music Assistant · Snapcast 多房间同步"
+                                        : "Snapcast · 多房间同步播放";
             const char *queued = strstr(response, "队列 ");
             const char *end = queued ? strstr(queued, " 首") : NULL;
             if (queued && end) {
                 int length = (int)(end + strlen(" 首") - queued);
                 if (length < (int)sizeof(queue_subtitle)) {
-                    snprintf(queue_subtitle, sizeof(queue_subtitle), "Snapcast · %.*s",
+                    snprintf(queue_subtitle, sizeof(queue_subtitle), "%s · %.*s",
+                             music_current_ma ? "Music Assistant" : "Snapcast",
                              length, queued);
                     subtitle = queue_subtitle;
                 }
@@ -438,21 +380,67 @@ static void set_music_session_display(const char *response, bool service_online)
 
     if (music_home_state_label) lv_label_set_text(music_home_state_label, state);
     if (music_now_label) lv_label_set_text(music_now_label, title);
+    if (home_playing_title) lv_label_set_text(home_playing_title, title);
+    if (home_playing_status) lv_label_set_text(home_playing_status, state);
+    if (home_playing_detail) lv_label_set_text(home_playing_detail, subtitle);
     if (music_title_label) lv_label_set_text(music_title_label, title);
     if (music_subtitle_label) lv_label_set_text(music_subtitle_label, subtitle);
     if (music_status_label) {
         const char *status = !service_online ? "音乐服务未连接" :
-            paused ? "Snapcast · 已暂停" :
+            paused ? (music_current_ma ? "Music Assistant · 已暂停" : "Snapcast · 已暂停") :
             completed ? "播放完成" :
             failed ? "播放异常" :
-            starting ? "Snapcast · 正在启动" :
-            playing ? "Snapcast · 播放中" : "Snapcast · 等待播放";
+            starting ? (music_current_ma ? "Music Assistant · 正在启动" : "Snapcast · 正在启动") :
+            playing ? (music_current_ma ? "MA + Snapcast · 播放中" : "Snapcast · 播放中") :
+                      (music_current_ma ? "Music Assistant · 等待播放" : "Snapcast · 等待播放");
         lv_label_set_text(music_status_label, status);
     }
     if (service_online)
         set_music_controls(true, has_track);
     else
         set_music_controls(false, false);
+}
+
+static void draw_transport_shape(lv_obj_t *canvas, lv_color_t color,
+                                 const lv_point_t *triangle, int first_bar_x,
+                                 int second_bar_x) {
+    if (!canvas) return;
+    lv_canvas_fill_bg(canvas, lv_color_black(), LV_OPA_TRANSP);
+    lv_draw_rect_dsc_t shape;
+    lv_draw_rect_dsc_init(&shape);
+    shape.bg_color = color;
+    shape.bg_opa = LV_OPA_COVER;
+    shape.border_width = 0;
+    if (triangle)
+        lv_canvas_draw_polygon(canvas, triangle, 3, &shape);
+    if (first_bar_x >= 0)
+        lv_canvas_draw_rect(canvas, first_bar_x, 9, 8, 46, &shape);
+    if (second_bar_x >= 0)
+        lv_canvas_draw_rect(canvas, second_bar_x, 9, 8, 46, &shape);
+}
+
+static void set_music_play_icon(bool playing) {
+    music_transport_icon_playing = playing;
+    if (!music_play_icon) return;
+    static const lv_point_t play_triangle[] = {{18, 8}, {54, 32}, {18, 56}};
+    draw_transport_shape(music_play_icon, lv_color_hex(0x292b34),
+                         playing ? NULL : play_triangle,
+                         playing ? 16 : -1, playing ? 40 : -1);
+}
+
+static void update_music_transport_icons(void) {
+    static const lv_point_t previous_triangle[] = {{52, 9}, {22, 32}, {52, 55}};
+    static const lv_point_t next_triangle[] = {{12, 9}, {42, 32}, {12, 55}};
+    lv_color_t previous_color = lv_color_hex(
+        music_previous_button && lv_obj_has_state(music_previous_button,
+            LV_STATE_DISABLED) ? 0x74808e : 0xf4eee5);
+    lv_color_t next_color = lv_color_hex(
+        music_next_button && lv_obj_has_state(music_next_button,
+            LV_STATE_DISABLED) ? 0x74808e : 0xf4eee5);
+    draw_transport_shape(music_previous_icon, previous_color,
+                         previous_triangle, 12, -1);
+    draw_transport_shape(music_next_icon, next_color,
+                         next_triangle, 44, -1);
 }
 
 static void set_music_transport_status(const xr_music_status_t *status) {
@@ -467,14 +455,8 @@ static void set_music_transport_status(const xr_music_status_t *status) {
         else
             lv_obj_add_state(music_next_button, LV_STATE_DISABLED);
     }
-    if (music_play_caption) {
-        lv_label_set_text(music_play_caption,
-            strcmp(status->state, "paused") == 0 ? "继续" :
-            strcmp(status->state, "playing") == 0 ? "暂停" :
-            strcmp(status->state, "starting") == 0 ? "准备中…" :
-            strcmp(status->state, "completed") == 0 ? "已完成" :
-            strcmp(status->state, "error") == 0 ? "播放异常" : "暂无曲目");
-    }
+    set_music_play_icon(strcmp(status->state, "playing") == 0);
+    update_music_transport_icons();
     if (music_toggle_button) {
         if (strcmp(status->state, "completed") == 0 ||
             strcmp(status->state, "error") == 0)
@@ -560,7 +542,7 @@ static void set_music_timeline(const xr_music_status_t *status) {
             lv_slider_set_value(music_progress_bar, value, LV_ANIM_OFF);
         if (music_seek_is_busy()) {
             lv_obj_add_state(music_progress_bar, LV_STATE_DISABLED);
-        } else if (status->has_duration && status->duration_seconds > 0.0 &&
+        } else if (!music_current_ma && status->has_duration && status->duration_seconds > 0.0 &&
             (strcmp(status->state, "playing") == 0 ||
              strcmp(status->state, "paused") == 0))
             lv_obj_clear_state(music_progress_bar, LV_STATE_DISABLED);
@@ -569,12 +551,23 @@ static void set_music_timeline(const xr_music_status_t *status) {
     }
     if (music_subtitle_label && (status->artist[0] || status->album[0])) {
         char metadata[XR_MUSIC_TEXT_CAP];
-        if (status->artist[0] && status->album[0])
-            snprintf(metadata, sizeof(metadata), "%.110s  ·  %.110s",
-                     status->artist, status->album);
-        else
-            snprintf(metadata, sizeof(metadata), "%s", status->artist[0] ? status->artist : status->album);
+        if (status->artist[0] && status->album[0]) {
+            if (music_current_ma)
+                snprintf(metadata, sizeof(metadata), "MA · %.92s · %.92s",
+                         status->artist, status->album);
+            else
+                snprintf(metadata, sizeof(metadata), "%.110s  ·  %.110s",
+                         status->artist, status->album);
+        } else if (music_current_ma) {
+            snprintf(metadata, sizeof(metadata), "MA · %.190s",
+                     status->artist[0] ? status->artist : status->album);
+        } else {
+            snprintf(metadata, sizeof(metadata), "%s",
+                     status->artist[0] ? status->artist : status->album);
+        }
         lv_label_set_text(music_subtitle_label, metadata);
+        if (home_playing_detail)
+            lv_label_set_text(home_playing_detail, metadata);
     }
 }
 
@@ -584,8 +577,11 @@ static void apply_music_status_to_ui(const xr_music_status_t *status) {
     const char *state_text = strcmp(status->state, "paused") == 0 ? "已暂停" :
         strcmp(status->state, "starting") == 0 ? "正在启动" :
         strcmp(status->state, "completed") == 0 ? "播放完成" :
+        (strcmp(status->state, "idle") == 0 || strcmp(status->state, "stopped") == 0)
+            ? "已停止" :
         strcmp(status->state, "error") == 0 ? "播放失败" : "正在播放";
-    if (!status->title[0] || strcmp(status->state, "stopped") == 0) {
+    if (!status->title[0] || strcmp(status->state, "stopped") == 0 ||
+        strcmp(status->state, "idle") == 0) {
         snprintf(response, sizeof(response), "当前没有正在播放的音乐");
     } else if (strcmp(status->state, "error") == 0) {
         snprintf(response, sizeof(response), "%.180s，播放失败", status->title);
@@ -614,8 +610,35 @@ static bool music_seek_status_matches_current_track(
 }
 
 static int refresh_music_status_from_service(void) {
-    xr_music_status_t status;
-    if (xr_music_client_status(&status) < 0) return -1;
+    xr_music_status_t local_status = {0};
+    int local_result = xr_music_client_status(&local_status);
+    xr_music_status_t ma_status = {0};
+    bool ma_ready;
+    uint64_t ma_updated_ms;
+    pthread_mutex_lock(&music_ma_cache_mutex);
+    ma_ready = music_ma_status_cache_ready;
+    ma_updated_ms = music_ma_cache_updated_ms;
+    if (ma_ready) ma_status = music_ma_cached_status;
+    pthread_mutex_unlock(&music_ma_cache_mutex);
+    bool ma_fresh = ma_ready && monotonic_ms() - ma_updated_ms <= 6000;
+    bool use_ma = music_status_should_use_ma(&ma_status, &local_status,
+                                             ma_fresh, music_current_ma);
+    if (!music_status_is_active(&local_status) && local_result < 0 && ma_fresh)
+        use_ma = true;
+    if (use_ma && ma_fresh) {
+        music_current_ma = true;
+    } else if (local_result == 0) {
+        music_current_ma = false;
+    } else {
+        return -1;
+    }
+    xr_music_status_t status = music_current_ma ? ma_status : local_status;
+    if (music_current_ma) {
+        struct timespec now;
+        if (clock_gettime(CLOCK_REALTIME, &now) == 0)
+            music_status_advance_position(&status,
+                (double)now.tv_sec + (double)now.tv_nsec / 1000000000.0);
+    }
     pthread_mutex_lock(&music_seek_mutex);
     bool resolving_seek = music_seek_uncertain;
     if (resolving_seek) music_seek_uncertain = false;
@@ -630,10 +653,9 @@ static int refresh_music_status_from_service(void) {
 }
 
 static uint32_t visualizer_color(int index) {
-    /* Music identity: a warm sunrise passing through coral, violet, and ice
-     * blue. Mint remains reserved for transport controls and voice activity. */
-    static const uint32_t stops[] = {0xf0b96f, 0xe88985, 0xa194dc,
-                                     0x68bbd5, 0xf0b96f};
+    /* Music spectrum moves from amber and coral into soft teal. */
+    static const uint32_t stops[] = {0xf3a64f, 0xf17f62, 0xf0c66e,
+                                     0x72d7bb, 0x30bfb2};
     const int section_width = XR_MUSIC_VIS_BARS / 4;
     int section = index / section_width;
     int offset = index % section_width;
@@ -646,15 +668,99 @@ static const char *state_text[6] = {
     "等你说一句「小瑞小瑞」", "我在听，请说", "让我想一想", "正在回答你",
     "小瑞正在准备语音…", "语音服务异常，请稍后重试",
 };
-/* 静音时保留的待机微光(%)。纯电平为 0 时脸是全暗的, 观感偏死;
-   15 与之前被整数除法钉住的亮度一致, 说话时在此之上叠加。 */
-#define IDLE_GLOW 15
-
 static uint64_t monotonic_ms(void) {
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
         return 0;
     return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+}
+
+static bool music_status_is_active(const xr_music_status_t *status) {
+    return status && status->title[0] &&
+        (strcmp(status->state, "playing") == 0 ||
+         strcmp(status->state, "paused") == 0);
+}
+
+static bool music_status_has_transition_track(const xr_music_status_t *status) {
+    return status && status->title[0] &&
+        (strcmp(status->state, "playing") == 0 ||
+         strcmp(status->state, "paused") == 0 ||
+         strcmp(status->state, "starting") == 0);
+}
+
+static bool music_status_should_use_ma(const xr_music_status_t *ma_status,
+                                      const xr_music_status_t *local_status,
+                                      bool ma_fresh, bool ma_was_selected) {
+    if (ma_fresh && music_status_is_active(ma_status)) return true;
+    if (music_status_is_active(local_status)) return false;
+    return ma_fresh && ma_was_selected;
+}
+
+static void music_status_advance_position(xr_music_status_t *status,
+                                          double now_epoch_seconds) {
+    if (!status || strcmp(status->state, "playing") != 0 ||
+        !status->has_position || !status->has_position_updated_at)
+        return;
+    double elapsed = now_epoch_seconds - status->position_updated_at;
+    if (elapsed <= 0.0 || elapsed >= 30.0) return;
+    status->position_seconds += elapsed;
+    if (status->has_duration && status->position_seconds > status->duration_seconds)
+        status->position_seconds = status->duration_seconds;
+}
+
+static xr_music_status_t music_status_hold_transition(
+        const xr_music_status_t *previous, const xr_music_status_t *incoming,
+        uint64_t *transition_started_ms, uint64_t now_ms) {
+    if (!incoming) return (xr_music_status_t){0};
+    if (music_status_is_active(incoming)) {
+        if (transition_started_ms) *transition_started_ms = 0;
+        return *incoming;
+    }
+    bool transient_empty = !incoming->title[0] &&
+        (strcmp(incoming->state, "starting") == 0 ||
+         strcmp(incoming->state, "idle") == 0 ||
+         strcmp(incoming->state, "stopped") == 0);
+    if (!transient_empty || !music_status_has_transition_track(previous) ||
+        !transition_started_ms)
+        return *incoming;
+    if (*transition_started_ms == 0) *transition_started_ms = now_ms;
+    if (now_ms - *transition_started_ms >= 4000) return *incoming;
+    xr_music_status_t held = *previous;
+    snprintf(held.state, sizeof(held.state), "starting");
+    return held;
+}
+
+static void *music_ma_status_worker(void *unused) {
+    (void)unused;
+    while (true) {
+        pthread_mutex_lock(&music_ma_cache_mutex);
+        bool stop = music_ma_status_thread_stop;
+        pthread_mutex_unlock(&music_ma_cache_mutex);
+        if (stop) break;
+
+        xr_music_status_t status;
+        if (xr_music_client_ma_status(&status) == 0) {
+            pthread_mutex_lock(&music_ma_cache_mutex);
+            uint64_t now_ms = monotonic_ms();
+            music_ma_cached_status = music_status_hold_transition(
+                music_ma_status_cache_ready ? &music_ma_cached_status : NULL,
+                &status, &music_ma_transition_started_ms, now_ms);
+            music_ma_cache_updated_ms = now_ms;
+            music_ma_status_cache_ready = true;
+            pthread_mutex_unlock(&music_ma_cache_mutex);
+        }
+        /* MA status uses a websocket request; poll off the LVGL thread so a
+         * slow auth/network round trip cannot freeze touch or animation. */
+        for (int tick = 0; tick < 20; ++tick) {
+            pthread_mutex_lock(&music_ma_cache_mutex);
+            stop = music_ma_status_thread_stop;
+            pthread_mutex_unlock(&music_ma_cache_mutex);
+            if (stop) return NULL;
+            const struct timespec delay = {.tv_sec = 0, .tv_nsec = 100000000};
+            nanosleep(&delay, NULL);
+        }
+    }
+    return NULL;
 }
 
 /* 两个颜色按百分比混 */
@@ -699,66 +805,126 @@ static lv_obj_t *panel(lv_obj_t *parent, int position_x, int position_y,
     return object;
 }
 
-static void draw_music_art(lv_obj_t *canvas, lv_color32_t *buffer, int size) {
-    lv_canvas_set_buffer(canvas, buffer, size, size, LV_IMG_CF_TRUE_COLOR_ALPHA);
-    const int center = size / 2;
-    /* Draw the record as actual pixel circles. Rounded rectangles looked like
-     * a square sleeve covering the disc on some LVGL canvas backends. */
-    lv_color_t vinyl = lv_color_hex(0x151c2a);
-    lv_color_t groove_a = lv_color_hex(0x293247);
-    lv_color_t groove_b = lv_color_hex(0x20293a);
-    /* Keep the label cool and understated: a bright warm center reads like a
-     * sun emblem at this scale. The spindle is a small dark bore with a fine
-     * muted-metal rim, as on a real record. */
-    lv_color_t label = lv_color_hex(0x536b72);
-    lv_color_t label_edge = lv_color_hex(0x34464f);
-    lv_color_t label_ring = lv_color_hex(0x71858a);
-    lv_color_t spindle_rim = lv_color_hex(0x899895);
-    lv_color_t spindle_hole = lv_color_hex(0x101925);
-    int disc_radius = size * 47 / 100;
-    int label_radius = size * 17 / 100;
-    int spindle_rim_radius = size * 3 / 100;
-    int spindle_hole_radius = size * 12 / 1000;
-    for (int y = 0; y < size; ++y) {
-        int dy = y - center;
-        for (int x = 0; x < size; ++x) {
-            int dx = x - center;
-            int distance2 = dx * dx + dy * dy;
-            double radius = sqrt((double)distance2);
-            lv_color_t color = vinyl;
-            if (radius > disc_radius + 0.5) {
-                buffer[y * size + x].full = 0;
-                continue;
+/* 用细色边和低强度光晕区分卡片，保留深色主题的安静感。 */
+static void accent_card(lv_obj_t *object, uint32_t accent) {
+    if (!object) return;
+    lv_obj_set_style_border_width(object, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_color(object, lv_color_hex(accent), LV_PART_MAIN);
+    lv_obj_set_style_border_opa(object, LV_OPA_50, LV_PART_MAIN);
+    lv_obj_set_style_shadow_width(object, 18, LV_PART_MAIN);
+    lv_obj_set_style_shadow_color(object, lv_color_hex(accent), LV_PART_MAIN);
+    lv_obj_set_style_shadow_opa(object, LV_OPA_10, LV_PART_MAIN);
+}
+
+static void draw_music_art(lv_obj_t *canvas, lv_color32_t *buffer,
+                           int width, int height) {
+    lv_canvas_set_buffer(canvas, buffer, width, height, LV_IMG_CF_TRUE_COLOR_ALPHA);
+    lv_obj_set_size(canvas, width, height);
+    lv_obj_set_style_radius(canvas, 28, 0);
+    int far_ridge[960];
+    int near_ridge[960];
+    const int horizon = height * 58 / 100;
+    for (int x = 0; x < width; ++x) {
+        float phase = (float)x * 6.28318530718f / (float)width;
+        far_ridge[x] = height * 43 / 100 +
+            (int)(sinf(phase * 3.0f + 0.3f) * height * 4 / 100) +
+            (int)(cosf(phase * 5.0f) * height * 2 / 100);
+        near_ridge[x] = height * 52 / 100 +
+            (int)(sinf(phase * 2.0f + 1.7f) * height * 5 / 100) +
+            (int)(cosf(phase * 4.0f + 0.4f) * height * 3 / 100);
+    }
+
+    for (int y = 0; y < height; ++y) {
+        uint32_t sky = y < horizon
+            ? mix_color(0x0b1930, 0xe58c70, y * 100 / horizon)
+            : mix_color(0xe58c70, 0x17283c,
+                        (y - horizon) * 100 / (height - horizon));
+        for (int x = 0; x < width; ++x) {
+            uint32_t color = sky;
+            if (y >= far_ridge[x]) color = 0x24394d;
+            if (y >= near_ridge[x]) color = 0x101d30;
+            if (y >= horizon) {
+                int water_y = y - horizon;
+                int distance = abs(x - width / 2);
+                int reflection_width = width * 13 / 100 + water_y * 3 / 4;
+                int ripple = (x * 17 + y * 29) % 53;
+                if (distance < reflection_width && ripple < 8)
+                    color = mix_color(0x23374a, 0xf0ad82,
+                                      55 + (7 - ripple) * 5);
+                else
+                    color = mix_color(0x192b40, 0x31404d,
+                                      (ripple < 25 ? 15 : 4));
             }
-            int ring = (int)(radius / (size * 0.035));
-            if (ring % 2 == 0 && distance2 > label_radius * label_radius)
-                color = groove_a;
-            else if (distance2 > label_radius * label_radius)
-                color = groove_b;
-            if (radius >= disc_radius - 10 && radius < disc_radius - 2)
-                color = radius >= disc_radius - 5
-                    ? lv_color_hex(0x626273) : lv_color_hex(0x252c3a);
-            if (distance2 <= label_radius * label_radius)
-                color = label_edge;
-            if (distance2 <= (label_radius * 78 / 100) *
-                             (label_radius * 78 / 100))
-                color = label;
-            int inner_ring_radius = label_radius * 70 / 100;
-            if (distance2 <= inner_ring_radius * inner_ring_radius &&
-                distance2 >= (inner_ring_radius - size / 150) *
-                             (inner_ring_radius - size / 150))
-                color = label_ring;
-            if (distance2 <= spindle_rim_radius * spindle_rim_radius)
-                color = spindle_rim;
-            if (distance2 <= spindle_hole_radius * spindle_hole_radius)
-                color = spindle_hole;
-            buffer[y * size + x].full = lv_color_to32(color);
-            if (radius > disc_radius - 0.5) {
-                double coverage = disc_radius + 0.5 - radius;
-                if (coverage < 0.0) coverage = 0.0;
-                if (coverage > 1.0) coverage = 1.0;
-                buffer[y * size + x].ch.alpha = (uint8_t)(coverage * 255.0);
+
+            int corner = width < height ? width * 7 / 100 : height * 7 / 100;
+            bool in_corner = (x < corner || x >= width - corner) &&
+                             (y < corner || y >= height - corner);
+            if (in_corner) {
+                int cx = x < corner ? corner : width - corner - 1;
+                int cy = y < corner ? corner : height - corner - 1;
+                int dx = x - cx;
+                int dy = y - cy;
+                if (dx * dx + dy * dy > corner * corner) {
+                    buffer[y * width + x].full = 0;
+                    continue;
+                }
             }
+            buffer[y * width + x].full = lv_color_to32(lv_color_hex(color));
+            buffer[y * width + x].ch.alpha = 255;
+        }
+    }
+}
+
+static uint32_t read_le_u32(const unsigned char *bytes) {
+    return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
+           ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+}
+
+static bool load_music_cover(lv_color32_t *buffer, int width, int height) {
+    const char *path = getenv("XR_UI_MUSIC_COVER");
+    if (!path || !path[0]) path = "/data/xiaorui-ui/music-cover.bmp";
+    FILE *file = fopen(path, "rb");
+    if (!file) return false;
+    unsigned char header[54];
+    bool ok = fread(header, 1, sizeof(header), file) == sizeof(header) &&
+              header[0] == 'B' && header[1] == 'M' &&
+              read_le_u32(header + 14) >= 40 &&
+              read_le_u32(header + 18) == (uint32_t)width &&
+              read_le_u32(header + 22) == (uint32_t)height &&
+              header[26] == 1 && header[27] == 0 &&
+              header[28] == 24 && header[29] == 0 &&
+              read_le_u32(header + 30) == 0;
+    if (!ok) { fclose(file); return false; }
+    uint32_t data_offset = (uint32_t)header[10] |
+        ((uint32_t)header[11] << 8) | ((uint32_t)header[12] << 16) |
+        ((uint32_t)header[13] << 24);
+    size_t row_bytes = ((size_t)width * 3u + 3u) & ~(size_t)3u;
+    unsigned char *row = malloc(row_bytes);
+    if (!row || fseek(file, (long)data_offset, SEEK_SET) != 0) {
+        free(row); fclose(file); return false;
+    }
+    for (int source_y = 0; source_y < height && ok; ++source_y) {
+        ok = fread(row, 1, row_bytes, file) == row_bytes;
+        if (!ok) break;
+        int target_y = height - 1 - source_y;
+        for (int x = 0; x < width; ++x) {
+            const unsigned char *pixel = row + (size_t)x * 3u;
+            lv_color32_t *target = &buffer[(size_t)target_y * (size_t)width + (size_t)x];
+            target->full = lv_color_to32(lv_color_make(pixel[2], pixel[1], pixel[0]));
+            target->ch.alpha = 255;
+        }
+    }
+    free(row); fclose(file);
+    return ok;
+}
+
+static void make_music_cover_thumbnail(void) {
+    const int crop_x = (956 - 620) / 2;
+    for (int y = 0; y < 220; ++y) {
+        int source_y = y * 620 / 220;
+        for (int x = 0; x < 220; ++x) {
+            int source_x = crop_x + x * 620 / 220;
+            music_art_small[y * 220 + x] = music_art_large[source_y * 956 + source_x];
         }
     }
 }
@@ -781,6 +947,10 @@ static void navigation(lv_event_t *event) {
     music_visible = false;
     if (connection_label)
         lv_obj_clear_flag(connection_label, LV_OBJ_FLAG_HIDDEN);
+    if (app_header)
+        lv_obj_clear_flag(app_header, LV_OBJ_FLAG_HIDDEN);
+    if (navigation_bar)
+        lv_obj_clear_flag(navigation_bar, LV_OBJ_FLAG_HIDDEN);
     if (music_page)
         lv_obj_add_flag(music_page, LV_OBJ_FLAG_HIDDEN);
     if (music_library_page)
@@ -806,12 +976,22 @@ static void set_active_navigation(int active) {
     for (int index = 0; index < 3; ++index) {
         if (!navigation_items[index]) continue;
         const bool selected = index == active;
-        lv_obj_set_style_bg_color(navigation_items[index],
-                                  lv_color_hex(selected ? 0x183b3d : 0x111c2b), 0);
-        lv_obj_set_style_border_color(navigation_items[index],
-                                      lv_color_hex(selected ? 0x368a83 : 0x27384a), 0);
+        lv_obj_set_style_bg_opa(navigation_items[index], LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(navigation_items[index], 0, 0);
         lv_obj_set_style_text_color(navigation_marks[index],
-                                    lv_color_hex(selected ? 0x73e2ca : 0x82979a), 0);
+                                    lv_color_hex(selected ? 0xffc26c : 0x82979a), 0);
+        if (index == 0) {
+            for (int line = 0; line < 5; ++line)
+                if (navigation_home_lines[line])
+                    lv_obj_set_style_line_color(navigation_home_lines[line],
+                        lv_color_hex(selected ? 0xffc26c : 0x82979a), 0);
+        }
+        if (navigation_underlines[index]) {
+            if (selected)
+                lv_obj_clear_flag(navigation_underlines[index], LV_OBJ_FLAG_HIDDEN);
+            else
+                lv_obj_add_flag(navigation_underlines[index], LV_OBJ_FLAG_HIDDEN);
+        }
     }
 }
 
@@ -820,6 +1000,8 @@ static void open_music_page(lv_event_t *event) {
     settings_visible = false;
     music_visible = true;
     set_active_navigation(1);
+    lv_obj_add_flag(app_header, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(navigation_bar, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(settings_page, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(conversation_page, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(music_page, LV_OBJ_FLAG_HIDDEN);
@@ -835,8 +1017,100 @@ static void open_music_library(lv_event_t *event);
 
 static void show_music_player(lv_event_t *event) {
     (void)event;
-    if (music_library_page) lv_obj_add_flag(music_library_page, LV_OBJ_FLAG_HIDDEN);
-    if (music_page) lv_obj_clear_flag(music_page, LV_OBJ_FLAG_HIDDEN);
+    open_music_page(NULL);
+}
+
+static void play_library_track(lv_event_t *event);
+
+static lv_obj_t *build_music_track_row(unsigned long index) {
+    static const uint32_t row_accents[] = {
+        0xf0b36f, 0x65c9c2, 0xb59ce8
+    };
+    xr_music_track_t *track = &music_tracks[index];
+    uint32_t accent = row_accents[index % 3];
+    int y = (int)index * 154;
+    lv_obj_t *row = panel(music_library_list, 0, y, 920, 140,
+                          mix_color(0x142235, accent, 8), 24);
+    lv_obj_set_style_border_width(row, 1, 0);
+    lv_obj_set_style_border_color(row, lv_color_hex(accent), 0);
+    lv_obj_set_style_border_opa(row, LV_OPA_30, 0);
+
+    lv_obj_t *badge = panel(row, 18, 30, 76, 76,
+                            mix_color(0x1b2838, accent, 22), 22);
+    lv_obj_set_style_border_width(badge, 1, 0);
+    lv_obj_set_style_border_color(badge, lv_color_hex(accent), 0);
+    lv_obj_set_style_border_opa(badge, LV_OPA_50, 0);
+    lv_obj_t *note = label(badge, "♫", 0, 11, 76, title_font.font, accent);
+    lv_obj_set_style_text_align(note, LV_TEXT_ALIGN_CENTER, 0);
+
+    lv_obj_t *title = label(row, track->title, 116, 10, 620,
+                            title_font.font, 0xf2f0e8);
+    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(title, 620);
+
+    char duration[16];
+    if (track->duration_seconds > 0)
+        snprintf(duration, sizeof(duration), "%d:%02d",
+                 track->duration_seconds / 60, track->duration_seconds % 60);
+    else
+        snprintf(duration, sizeof(duration), "時长未知");
+    lv_obj_t *duration_chip = panel(row, 758, 12, 132, 38,
+                                    mix_color(0x1c2938, accent, 18),
+                                    LV_RADIUS_CIRCLE);
+    lv_obj_set_style_border_width(duration_chip, 1, 0);
+    lv_obj_set_style_border_color(duration_chip, lv_color_hex(accent), 0);
+    lv_obj_set_style_border_opa(duration_chip, LV_OPA_40, 0);
+    music_track_duration_labels[index] = label(duration_chip, duration, 0, 0,
+                                                132, tag_font, accent);
+    lv_obj_set_style_text_align(music_track_duration_labels[index],
+                                LV_TEXT_ALIGN_CENTER, 0);
+
+    const char *artist = track->artist[0] ? track->artist : "歌手未知";
+    const char *album = track->album[0] ? track->album : "专辑未知";
+    char identity[XR_MUSIC_TEXT_CAP * 2 + 8];
+    snprintf(identity, sizeof(identity), "%s  ·  %s", artist, album);
+    lv_obj_t *metadata = label(row, identity, 118, 54, 680,
+                               body_font.font, 0xb8c1c8);
+    lv_label_set_long_mode(metadata, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(metadata, 680);
+
+    if (music_library_ma) {
+        lv_obj_t *file_info = label(row, "Music Assistant · 在线曲目", 118, 94, 680,
+                                    small_font.font, 0x8fa0aa);
+        lv_label_set_long_mode(file_info, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(file_info, 680);
+        music_track_rows[index] = row;
+        music_track_marks[index] = label(row, "♪", 842, 78, 48,
+                                         title_font.font, accent);
+        lv_obj_add_flag(music_track_marks[index], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(row, play_library_track, LV_EVENT_CLICKED, track);
+        return row;
+    }
+    const char *folder = track->folder[0] ? track->folder : "音乐库根目录";
+    char format[12] = "音频";
+    if (track->format[0])
+        snprintf(format, sizeof(format), "%s", track->format);
+    char size[20];
+    if (track->size_bytes > 0)
+        snprintf(size, sizeof(size), "%.1f MB",
+                 (double)track->size_bytes / (1024.0 * 1024.0));
+    else
+        snprintf(size, sizeof(size), "大小未知");
+    char detail[XR_MUSIC_TEXT_CAP + 48];
+    snprintf(detail, sizeof(detail), "%s  ·  %s  ·  %s", folder, format, size);
+    lv_obj_t *file_info = label(row, detail, 118, 94, 680,
+                                small_font.font, 0x8fa0aa);
+    lv_label_set_long_mode(file_info, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(file_info, 680);
+
+    music_track_rows[index] = row;
+    music_track_marks[index] = label(row, "♪", 842, 78, 48,
+                                     title_font.font, accent);
+    lv_obj_add_flag(music_track_marks[index], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(row, play_library_track, LV_EVENT_CLICKED, track);
+    return row;
 }
 
 static void play_library_track(lv_event_t *event) {
@@ -845,6 +1119,23 @@ static void play_library_track(lv_event_t *event) {
     if (!track || track < music_tracks || track >= music_tracks + music_track_count)
         return;
     unsigned long selected = (unsigned long)(track - music_tracks);
+    char response[XR_MUSIC_TEXT_CAP];
+    if (music_library_ma) {
+        if (xr_music_client_ma_play(track->id, response, sizeof(response)) == 0) {
+            music_current_ma = true;
+            snprintf(current_music_status, sizeof(current_music_status), "%s", response);
+            set_music_library_connection(true);
+            set_music_session_display(response, true);
+            if (music_library_hint)
+                lv_label_set_text(music_library_hint, "已发送到 Music Assistant · 队列由 MA 管理");
+            show_music_player(NULL);
+        } else if (music_library_hint) {
+            lv_label_set_text(music_library_hint, response[0] ? response :
+                              "MA 没有接受这首歌曲，请检查在线音乐源");
+        }
+        return;
+    }
+    music_current_ma = false;
     unsigned long queue_count = music_track_count < XR_MUSIC_QUEUE_CAP
         ? music_track_count : XR_MUSIC_QUEUE_CAP;
     unsigned long queue_start = selected > queue_count / 2
@@ -852,7 +1143,6 @@ static void play_library_track(lv_event_t *event) {
     if (queue_start + queue_count > music_track_count)
         queue_start = music_track_count - queue_count;
     unsigned long queue_index = selected - queue_start;
-    char response[XR_MUSIC_TEXT_CAP];
     if (xr_music_client_play_queue(music_tracks + queue_start, queue_count,
                                    queue_index, response, sizeof(response)) == 0) {
         snprintf(current_music_status, sizeof(current_music_status), "%s", response);
@@ -867,19 +1157,60 @@ static void play_library_track(lv_event_t *event) {
     }
 }
 
+static void update_music_library_tabs(void) {
+    lv_obj_t *tabs[] = {music_library_local_tab, music_library_ma_tab};
+    for (int index = 0; index < 2; ++index) {
+        if (!tabs[index]) continue;
+        bool selected = (index == 1) == music_library_ma;
+        lv_obj_set_style_bg_color(tabs[index],
+            lv_color_hex(selected ? (index ? 0x463b50 : 0x3e3a35) : 0x1b2635), 0);
+        lv_obj_set_style_border_color(tabs[index],
+            lv_color_hex(selected ? (index ? 0xb99bd7 : 0xf0b36f) : 0x344357), 0);
+        lv_obj_set_style_border_opa(tabs[index], selected ? LV_OPA_COVER : LV_OPA_50, 0);
+        lv_obj_t *caption = lv_obj_get_child(tabs[index], 0);
+        if (caption)
+            lv_obj_set_style_text_color(caption,
+                lv_color_hex(selected ? (index ? 0xe0c6ff : 0xffd49a) : 0xb4c0c8), 0);
+    }
+}
+
+static void open_music_library(lv_event_t *event);
+
+static void select_local_music_library(lv_event_t *event) {
+    (void)event;
+    music_library_ma = false;
+    update_music_library_tabs();
+    open_music_library(NULL);
+}
+
+static void select_ma_music_library(lv_event_t *event) {
+    (void)event;
+    music_library_ma = true;
+    update_music_library_tabs();
+    open_music_library(NULL);
+}
+
 static void open_music_library(lv_event_t *event) {
     (void)event;
     if (!music_library_page || music_seek_is_busy()) return;
     music_visible = true;
     set_active_navigation(1);
     settings_visible = false;
+    lv_obj_clear_flag(app_header, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(navigation_bar, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(settings_page, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(conversation_page, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(music_page, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(connection_label, LV_OBJ_FLAG_HIDDEN);
     last_music_poll_ms = monotonic_ms();
     unsigned long count = 0;
-    if (xr_music_client_library(music_tracks, XR_MUSIC_LIBRARY_CAP, &count) == 0) {
+    char ma_library_error[XR_MUSIC_TEXT_CAP] = {0};
+    update_music_library_tabs();
+    int library_result = music_library_ma
+        ? xr_music_client_ma_library(music_tracks, XR_MUSIC_LIBRARY_CAP, &count,
+                                     ma_library_error, sizeof(ma_library_error))
+        : xr_music_client_library(music_tracks, XR_MUSIC_LIBRARY_CAP, &count);
+    if (library_result == 0) {
         music_track_count = count;
         set_music_library_connection(true);
         bool has_track = strstr(current_music_status, "正在播放") != NULL ||
@@ -888,79 +1219,45 @@ static void open_music_library(lv_event_t *event) {
         clear_music_track_widgets();
         lv_obj_clean(music_library_list);
         if (count == 0) {
-            lv_label_set_text(music_library_hint, "本地曲库还没有歌曲");
-            lv_label_set_text(music_empty_title, "这里还没有歌曲");
-            lv_label_set_text(music_empty_detail,
-                              "把喜欢的歌曲放进本机曲库，\n就可以在这里播放并同步到音箱。");
+            lv_label_set_text(music_library_hint, music_library_ma
+                ? "MA 曲库 · 可在 Music Assistant 中配置 QQ 音乐、网易云等音乐源"
+                : "本地曲库 · 设备文件与手机上传歌曲");
+            lv_label_set_text(music_empty_title, music_library_ma
+                ? "Music Assistant 曲库暂无歌曲" : "本地曲库还没有歌曲");
+            lv_label_set_text(music_empty_detail, music_library_ma
+                ? "先在 Music Assistant 添加并配置音乐源，\n再刷新曲库。手机端可继续管理完整曲库。"
+                : "把歌曲放进本机曲库，或从手机音乐管理页上传，\n完成后刷新这里即可播放。");
             lv_obj_clear_flag(music_empty_card, LV_OBJ_FLAG_HIDDEN);
         } else {
-            lv_label_set_text(music_library_hint, "点击歌曲开始播放，并自动排入后续曲目");
+            char summary[96];
+            if (music_library_ma)
+                snprintf(summary, sizeof(summary),
+                         "Music Assistant · 已加载 %lu 首在线歌曲 · 队列由 MA 管理", count);
+            else
+                snprintf(summary, sizeof(summary),
+                         "%lu 首歌曲 · 点击播放，后续曲目自动排队", count);
+            lv_label_set_text(music_library_hint, summary);
             lv_obj_add_flag(music_empty_card, LV_OBJ_FLAG_HIDDEN);
-            for (unsigned long i = 0; i < count; ++i) {
-                int y = (int)i * 148;
-                lv_obj_t *row = panel(music_library_list, 0, y, 920, 132,
-                                      0x142235, 24);
-                lv_obj_set_style_border_width(row, 1, 0);
-                lv_obj_set_style_border_color(row, lv_color_hex(0x2b3e52), 0);
-                lv_obj_t *badge = panel(row, 20, 24, 72, 72, 0x1b4146, 22);
-                lv_obj_t *note = label(badge, "♫", 0, 10, 72, title_font.font, 0x72dcc5);
-                lv_obj_set_style_text_align(note, LV_TEXT_ALIGN_CENTER, 0);
-                lv_obj_t *title = label(row, music_tracks[i].title, 116, 12, 700,
-                                        title_font.font, 0xf2f0e8);
-                lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
-                lv_obj_set_width(title, 700);
-                int seconds = music_tracks[i].duration_seconds;
-                const char *artist = music_tracks[i].artist[0]
-                    ? music_tracks[i].artist : "歌手未知";
-                const char *album = music_tracks[i].album[0]
-                    ? music_tracks[i].album : "专辑未知";
-                char identity[XR_MUSIC_TEXT_CAP * 2 + 8];
-                snprintf(identity, sizeof(identity), "%s  ·  %s", artist, album);
-                lv_obj_t *metadata = label(row, identity, 118, 57, 690,
-                                           body_font.font, 0xa9bac3);
-                lv_label_set_long_mode(metadata, LV_LABEL_LONG_DOT);
-                lv_obj_set_width(metadata, 690);
-                const char *folder = music_tracks[i].folder[0]
-                    ? music_tracks[i].folder : "音乐库根目录";
-                char format[12] = "音频";
-                if (music_tracks[i].format[0])
-                    snprintf(format, sizeof(format), "%s", music_tracks[i].format);
-                char duration[16];
-                if (seconds > 0)
-                    snprintf(duration, sizeof(duration), "%d:%02d", seconds / 60, seconds % 60);
-                else
-                    snprintf(duration, sizeof(duration), "时长未知");
-                char size[20];
-                if (music_tracks[i].size_bytes > 0)
-                    snprintf(size, sizeof(size), "%.1f MB",
-                             (double)music_tracks[i].size_bytes / (1024.0 * 1024.0));
-                else
-                    snprintf(size, sizeof(size), "大小未知");
-                char detail[XR_MUSIC_TEXT_CAP + 72];
-                snprintf(detail, sizeof(detail), "%s  ·  %s  ·  %s  ·  %s",
-                         folder, format, duration, size);
-                lv_obj_t *file_info = label(row, detail, 118, 94, 690,
-                                            small_font.font, 0x8299a5);
-                lv_label_set_long_mode(file_info, LV_LABEL_LONG_DOT);
-                lv_obj_set_width(file_info, 690);
-                music_track_rows[i] = row;
-                music_track_marks[i] = label(row, "♪", 842, 38, 48,
-                                             title_font.font, 0x45d8c4);
-                lv_obj_add_flag(music_track_marks[i], LV_OBJ_FLAG_HIDDEN);
-                lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
-                lv_obj_add_event_cb(row, play_library_track, LV_EVENT_CLICKED,
-                                    &music_tracks[i]);
-            }
+            for (unsigned long i = 0; i < count; ++i)
+                (void)build_music_track_row(i);
         }
     } else {
         music_track_count = 0;
         set_music_library_connection(false);
         clear_music_track_widgets();
         lv_obj_clean(music_library_list);
-        lv_label_set_text(music_library_hint, "本机音乐服务未连接");
-        lv_label_set_text(music_empty_title, "暂时无法连接音乐服务");
-        lv_label_set_text(music_empty_detail,
-                          "本机音乐服务暂时没有响应。请稍后刷新；\n小瑞语音仍可正常使用。");
+        lv_label_set_text(music_library_hint, music_library_ma
+                          ? (ma_library_error[0] ? "Music Assistant 连接需要处理"
+                                                 : "Music Assistant 暂时没有响应")
+                          : "本机音乐服务未连接");
+        lv_label_set_text(music_empty_title, music_library_ma
+                          ? (ma_library_error[0] ? "Music Assistant 连接失败"
+                                                 : "暂时无法连接 Music Assistant")
+                          : "暂时无法连接本地音乐服务");
+        lv_label_set_text(music_empty_detail, music_library_ma
+            ? (ma_library_error[0] ? ma_library_error
+                                   : "检查 MA 服务、登录令牌和在线音乐源，\n再刷新曲库。小瑞语音仍可正常使用。")
+            : "本机音乐服务暂时没有响应。请稍后刷新；\n小瑞语音仍可正常使用。");
         lv_obj_clear_flag(music_empty_card, LV_OBJ_FLAG_HIDDEN);
         set_music_controls(false, false);
     }
@@ -971,7 +1268,10 @@ static void open_music_library(lv_event_t *event) {
 static void music_action(const char *action, int value) {
     if (music_seek_is_busy()) return;
     char response[XR_MUSIC_TEXT_CAP];
-    if (xr_music_client_request(action, value, response, sizeof(response)) == 0) {
+    int result = music_current_ma
+        ? xr_music_client_ma_request(action, value, response, sizeof(response))
+        : xr_music_client_request(action, value, response, sizeof(response));
+    if (result == 0) {
         bool track_was_loaded = music_response_has_track(current_music_status);
         bool has_track = track_was_loaded || strcmp(action, "pause") == 0 ||
                          strcmp(action, "resume") == 0 ||
@@ -983,16 +1283,22 @@ static void music_action(const char *action, int value) {
             snprintf(current_music_status, sizeof(current_music_status), "已暂停");
             if (music_status_label) lv_label_set_text(music_status_label, "音乐已暂停");
             if (music_home_state_label) lv_label_set_text(music_home_state_label, "已暂停");
+            if (home_playing_status) lv_label_set_text(home_playing_status, "已暂停");
+            if (home_playing_detail) lv_label_set_text(home_playing_detail,
+                music_current_ma ? "Music Assistant · 等待继续播放" : "Snapcast · 等待继续播放");
             if (music_subtitle_label) lv_label_set_text(music_subtitle_label,
-                                                         "Snapcast · 等待继续播放");
-            lv_label_set_text(music_play_caption, "继续");
+                music_current_ma ? "Music Assistant · 等待继续播放" : "Snapcast · 等待继续播放");
+            set_music_play_icon(false);
         } else if (strcmp(action, "resume") == 0) {
             snprintf(current_music_status, sizeof(current_music_status), "正在播放");
             if (music_status_label) lv_label_set_text(music_status_label, "音乐继续播放");
             if (music_home_state_label) lv_label_set_text(music_home_state_label, "正在播放");
+            if (home_playing_status) lv_label_set_text(home_playing_status, "正在播放");
+            if (home_playing_detail) lv_label_set_text(home_playing_detail,
+                music_current_ma ? "Music Assistant · Snapcast 多房间同步" : "Snapcast · 多房间同步播放");
             if (music_subtitle_label) lv_label_set_text(music_subtitle_label,
-                                                         "Snapcast · 多房间同步播放");
-            lv_label_set_text(music_play_caption, "暂停");
+                music_current_ma ? "Music Assistant · Snapcast 多房间同步" : "Snapcast · 多房间同步播放");
+            set_music_play_icon(true);
         } else if (strcmp(action, "next") == 0 || strcmp(action, "previous") == 0) {
             if (refresh_music_status_from_service() == 0) {
                 set_music_library_connection(true);
@@ -1006,11 +1312,6 @@ static void music_action(const char *action, int value) {
             if (music_status_label) lv_label_set_text(music_status_label, "已跳转到所选位置");
         } else if (music_status_label) {
             lv_label_set_text(music_status_label, "音乐音量已更新");
-        }
-        if (music_volume_label && strcmp(action, "volume_set") == 0) {
-            char text[48];
-            snprintf(text, sizeof(text), "音乐音量  %d%%", value);
-            lv_label_set_text(music_volume_label, text);
         }
     } else if (music_status_label) {
         lv_label_set_text(music_status_label, response[0] ? response :
@@ -1034,10 +1335,7 @@ static void set_music_controls(bool service_available, bool has_track) {
         else
             lv_obj_add_state(music_volume_slider, LV_STATE_DISABLED);
     }
-    if (music_play_caption && !service_available)
-        lv_label_set_text(music_play_caption, "暂不可用");
-    else if (music_play_caption && service_available && !has_track)
-        lv_label_set_text(music_play_caption, "暂无曲目");
+    update_music_transport_icons();
 }
 
 static void toggle_diagnostics(lv_event_t *event) {
@@ -1075,6 +1373,11 @@ static void music_volume_changed(lv_event_t *event) {
     if (!music_volume_slider || lv_obj_has_state(music_volume_slider, LV_STATE_DISABLED))
         return;
     music_volume = lv_slider_get_value(music_volume_slider);
+    if (music_volume_percent_label) {
+        char value[16];
+        snprintf(value, sizeof(value), "%d%%", music_volume);
+        lv_label_set_text(music_volume_percent_label, value);
+    }
     music_action("volume_set", music_volume);
 }
 
@@ -1309,14 +1612,53 @@ static bool pairing_qr_update(const char *payload) {
     return true;
 }
 
+static void pairing_set_layout(bool show_qr) {
+    if (!pairing_qr_canvas || !pairing_code_label || !pairing_url_label ||
+        !pairing_hint_label)
+        return;
+    if (show_qr) {
+        lv_obj_clear_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_pos(pairing_code_label, 340, 102);
+        lv_obj_set_width(pairing_code_label, 560);
+        lv_obj_set_style_text_align(pairing_code_label, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_pos(pairing_url_label, 340, 166);
+        lv_obj_set_width(pairing_url_label, 560);
+        lv_obj_set_style_text_align(pairing_url_label, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_pos(pairing_hint_label, 340, 220);
+        lv_obj_set_width(pairing_hint_label, 560);
+        lv_obj_set_style_text_align(pairing_hint_label, LV_TEXT_ALIGN_LEFT, 0);
+        if (pairing_refresh_button) {
+            lv_obj_set_pos(pairing_refresh_button, 340, 300);
+            lv_obj_set_width(pairing_refresh_button, 540);
+        }
+    } else {
+        lv_obj_add_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_pos(pairing_code_label, 40, 104);
+        lv_obj_set_width(pairing_code_label, 872);
+        lv_obj_set_style_text_align(pairing_code_label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_pos(pairing_url_label, 40, 166);
+        lv_obj_set_width(pairing_url_label, 872);
+        lv_obj_set_style_text_align(pairing_url_label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_pos(pairing_hint_label, 40, 224);
+        lv_obj_set_width(pairing_hint_label, 872);
+        lv_obj_set_style_text_align(pairing_hint_label, LV_TEXT_ALIGN_CENTER, 0);
+        if (pairing_refresh_button) {
+            lv_obj_set_pos(pairing_refresh_button, 206, 310);
+            lv_obj_set_width(pairing_refresh_button, 540);
+        }
+    }
+}
+
 static void pairing_refresh(lv_event_t *event) {
     (void)event;
     if (!pairing_rotate_path[0]) {
+        pairing_set_layout(false);
         lv_label_set_text(pairing_code_label, "音乐服务未配置配对功能");
         return;
     }
     int fd = open(pairing_rotate_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0 && errno != EEXIST) {
+        pairing_set_layout(false);
         lv_label_set_text(pairing_code_label, "刷新失败，请检查音乐服务状态");
         return;
     }
@@ -1325,11 +1667,13 @@ static void pairing_refresh(lv_event_t *event) {
         close(fd);
         if (written != 7) {
             unlink(pairing_rotate_path);
+            pairing_set_layout(false);
             lv_label_set_text(pairing_code_label, "刷新请求写入失败");
             return;
         }
     }
     displayed_pairing_payload[0] = '\0';
+    pairing_set_layout(false);
     lv_label_set_text(pairing_code_label, "正在生成新的配对码…");
 }
 
@@ -1338,7 +1682,7 @@ static void refresh_pairing_info(uint64_t now_ms) {
     last_pairing_refresh_ms = now_ms;
     FILE *file = pairing_info_path[0] ? fopen(pairing_info_path, "r") : NULL;
     if (!file) {
-        lv_obj_add_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+        pairing_set_layout(false);
         lv_label_set_text(pairing_code_label, "音乐服务未启动或未开启扫码配对");
         lv_label_set_text(pairing_url_label, "启动音乐服务后，此处会显示连接二维码");
         return;
@@ -1349,7 +1693,7 @@ static void refresh_pairing_info(uint64_t now_ms) {
                             fgets(created_text, sizeof(created_text), file);
     fclose(file);
     if (!info_valid) {
-        lv_obj_add_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+        pairing_set_layout(false);
         lv_label_set_text(pairing_code_label, "配对信息文件格式无效");
         return;
     }
@@ -1360,7 +1704,7 @@ static void refresh_pairing_info(uint64_t now_ms) {
     if (strlen(code) != 8 || strspn(code, "0123456789") != 8 || created <= 0 ||
         now < created || now - created >= 900 || !url[0]) {
         displayed_pairing_payload[0] = '\0';
-        lv_obj_add_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+        pairing_set_layout(false);
         lv_label_set_text(pairing_code_label, "当前没有有效配对码");
         lv_label_set_text(pairing_url_label, "点“生成扫码配对码”，再用手机相机扫码");
         return;
@@ -1368,10 +1712,11 @@ static void refresh_pairing_info(uint64_t now_ms) {
     char payload[sizeof(displayed_pairing_payload)];
     snprintf(payload, sizeof(payload), "%s/?pair=%s", url, code);
     if (strcmp(payload, displayed_pairing_payload) && !pairing_qr_update(payload)) {
+        pairing_set_layout(false);
         lv_label_set_text(pairing_code_label, "二维码生成失败，请检查设备访问地址");
         return;
     }
-    lv_obj_clear_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+    pairing_set_layout(true);
     char line[128];
     snprintf(line, sizeof(line), "配对码：%s（15 分钟有效）", code);
     lv_label_set_text(pairing_code_label, line);
@@ -1406,8 +1751,10 @@ static void layout_state_chip(const char *text, uint32_t color) {
     lv_point_t size;
     lv_txt_get_size(&size, text, title_font.font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     int width = 48 + size.x + 24;
+    lv_obj_t *parent = lv_obj_get_parent(state_chip);
+    int parent_width = parent == home_soundscape_card ? 1000 : XR_UI_WIDTH;
     lv_obj_set_width(state_chip, width);
-    lv_obj_set_x(state_chip, (XR_UI_WIDTH - width) / 2);
+    lv_obj_set_x(state_chip, (parent_width - width) / 2);
     lv_obj_set_width(state_label, size.x);
     lv_obj_set_style_text_color(state_label, lv_color_hex(color), 0);
     lv_obj_set_style_bg_color(state_dot, lv_color_hex(color), 0);
@@ -1454,84 +1801,159 @@ static void refresh_header(void) {
     }
 }
 
-/* 眨眼: 5 秒一轮, 闭眼 170ms, 用 smoothstep 睁开; 说话时轻微律动 */
-static int eye_height_at(uint64_t now_ms, int speaking) {
-    const int closed = 12, open = 86;
-    uint32_t phase = (uint32_t)(now_ms % 5000);
-    if (phase < 170)
-        return closed;
-    if (phase < 310) {
-        float t = (float)(phase - 170) / 140.0f;
-        t = t * t * (3.0f - 2.0f * t);
-        return closed + (int)((open - closed) * t);
+static void update_home_soundscape(int level, uint64_t now_ms) {
+    const float pi = 3.14159265359f;
+    const int point_count = 41;
+    const int left = 72;
+    const int span = 856;
+    const int baseline = 254;
+    for (int line = 0; line < 3; ++line) {
+        float amplitude = 7.0f + (float)level * (line == 1 ? 0.58f : 0.36f);
+        float phase = (float)line * 1.25f + (float)(now_ms % 5200) * 0.0012f;
+        for (int point = 0; point < point_count; ++point) {
+            float x_phase = (float)point * 2.0f * pi / (float)(point_count - 1);
+            float envelope = 0.45f + 0.55f * sinf(x_phase * 0.5f);
+            int x = left + point * span / (point_count - 1);
+            int y = baseline + line * 22 +
+                (int)(sinf(x_phase * (line == 1 ? 2.0f : 1.0f) + phase) *
+                      amplitude * envelope);
+            home_soundscape_points[line][point] = (lv_point_t){x, y};
+        }
+        if (home_soundscape_lines[line])
+            lv_line_set_points(home_soundscape_lines[line],
+                               home_soundscape_points[line], point_count);
     }
-    if (speaking) {
-        float wave = (float)((now_ms % 700) / 700.0f);
-        int offset = (int)(6.0f * (wave < 0.5f ? wave : 1.0f - wave));
-        return open - offset;
-    }
-    return open;
 }
 
 static void build_conversation(lv_obj_t *screen) {
     conversation_page = panel(screen, 0, 185, 1080, 1450, 0x101925, 0);
-    greeting_label = label(conversation_page, "很高兴见到你", 74, 16, 900,
+    greeting_label = label(conversation_page, "晚上好，欢迎回来", 58, 16, 960,
                            large_font.font, 0xf2f0e8);
-    label(conversation_page, "一句「小瑞小瑞」，开始我们的对话", 76, 101, 920,
-          body_font.font, 0x8ca5aa);
-    halo = panel(conversation_page, 239, 238, 602, 602, 0x152431, LV_RADIUS_CIRCLE);
-    lv_obj_set_style_border_width(halo, 2, 0);
-    lv_obj_set_style_border_color(halo, lv_color_hex(0x3a5365), 0);
-    lv_obj_set_style_bg_opa(halo, LV_OPA_70, 0);
-    lv_obj_set_style_shadow_width(halo, 42, 0);
-    lv_obj_set_style_shadow_color(halo, lv_color_hex(0x274b60), 0);
-    lv_obj_set_style_shadow_opa(halo, LV_OPA_30, 0);
-    voice_face = panel(halo, 61, 61, 476, 476, 0x263047, LV_RADIUS_CIRCLE);
-    lv_obj_set_style_bg_grad_color(voice_face, lv_color_hex(0x182a3b), 0);
-    lv_obj_set_style_bg_grad_dir(voice_face, LV_GRAD_DIR_VER, 0);
-    for (int index = 0; index < 2; index++)
-        eyes[index] = panel(voice_face, 130 + index * 155, 178, 44, 90, 0x8fe3c3, 22);
-    voice_mouth = panel(voice_face, 209, 310, 58, 10, 0x8fe3c3, 6);
-    state_chip = panel(conversation_page, 0, 852, 240, 52, 0x172536, 26);
+    label(conversation_page, "叫一声「小瑞小瑞」，然后直接说出你的需要", 62, 94, 950,
+          body_font.font, 0xa6b6bd);
+
+    home_soundscape_card = panel(conversation_page, 40, 155, 1000, 520,
+                                 0x152335, 34);
+    lv_obj_set_style_bg_grad_color(home_soundscape_card, lv_color_hex(0x263044), 0);
+    lv_obj_set_style_bg_grad_dir(home_soundscape_card, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_border_width(home_soundscape_card, 1, 0);
+    lv_obj_set_style_border_color(home_soundscape_card, lv_color_hex(0x37475b), 0);
+    lv_obj_set_style_border_opa(home_soundscape_card, LV_OPA_70, 0);
+    label(home_soundscape_card, "小瑞语音空间", 38, 30, 560,
+          title_font.font, 0xf4eee5);
+    home_soundscape_hint = label(home_soundscape_card, "正在连接本机语音服务",
+                                 40, 82, 650, tag_font, 0x8ba6b3);
+
+    static const uint32_t wave_colors[] = {0xf0a76d, 0xc7a2bd, 0x69d4c2};
+    for (int line = 0; line < 3; ++line) {
+        home_soundscape_lines[line] = lv_line_create(home_soundscape_card);
+        lv_obj_remove_style_all(home_soundscape_lines[line]);
+        lv_obj_set_pos(home_soundscape_lines[line], 0, 0);
+        lv_obj_set_size(home_soundscape_lines[line], 1000, 520);
+        lv_line_set_points(home_soundscape_lines[line], home_soundscape_points[line], 41);
+        lv_obj_set_style_line_width(home_soundscape_lines[line], line == 1 ? 4 : 3, 0);
+        lv_obj_set_style_line_rounded(home_soundscape_lines[line], true, 0);
+        lv_obj_set_style_line_color(home_soundscape_lines[line],
+                                    lv_color_hex(wave_colors[line]), 0);
+        lv_obj_set_style_line_opa(home_soundscape_lines[line],
+                                  line == 1 ? LV_OPA_80 : LV_OPA_50, 0);
+    }
+    update_home_soundscape(0, 0);
+
+    state_chip = panel(home_soundscape_card, 0, 365, 240, 58,
+                       0x203142, 29);
     state_dot = panel(state_chip, 18, 17, 18, 18, 0x8ca5aa, LV_RADIUS_CIRCLE);
-    state_label = label(state_chip, "等待语音服务连接", 48, 8, 180,
-                        title_font.font, 0xc8e8dc);
-    /* ★ 初始状态必须也走自适应布局(2026-11-20 用户反馈: "等待语音服务
-     *   连接"跑到胶囊外面, 不在中间)。上面给的 180px 是硬编码, 而这行
-     *   字在 title_font(34px) 下要 ~240px, LV_LABEL_LONG_WRAP 会换行,
-     *   两行 68px 超出胶囊的 52px 高 -> 文字溢出到胶囊外。
-     *   layout_state_chip 按文字实际宽度算胶囊宽并居中, 与后续状态一致。 */
+    state_label = label(state_chip, "等待语音服务连接", 48, 11, 180,
+                        body_font.font, 0xc8e8dc);
     layout_state_chip("等待语音服务连接", state_palette[0]);
-    label(conversation_page, "本机拾音", 330, 914, 170, tag_font, 0x8295a8);
-    lv_obj_t *voice_meter_track = panel(conversation_page, 490, 922, 260, 8,
-                                         0x28394a, LV_RADIUS_CIRCLE);
+    lv_obj_set_y(state_chip, 365);
+    label(home_soundscape_card, "麦克风", 310, 458, 100,
+          tag_font, 0x9aabb6);
+    lv_obj_t *voice_meter_track = panel(home_soundscape_card, 420, 467, 510, 8,
+                                         0x3a4859, LV_RADIUS_CIRCLE);
     voice_meter_fill = panel(voice_meter_track, 0, 0, 0, 8,
-                              0x8fe3c3, LV_RADIUS_CIRCLE);
-    question_card = panel(conversation_page, 64, 980, 952, 170, 0x1a2636, 28);
-    label(question_card, "你说", 30, 22, 800, tag_font, 0x6a9499);
-    question_label = label(question_card, "", 30, 77, 884,
-                           title_font.font, 0xdce5e4);
-    answer_card = panel(conversation_page, 64, 1172, 952, 255, 0x1d2a3a, 28);
-    label(answer_card, "小瑞", 30, 22, 800, tag_font, 0x82c6b0);
-    answer_label = label(answer_card, "",
-                          30, 60, 884, title_font.font, 0xe6eeea);
+                              0x69d4c2, LV_RADIUS_CIRCLE);
+    label(home_soundscape_card, "环境拾音", 40, 464, 250,
+          tag_font, 0x758d9b);
+
+    question_card = panel(conversation_page, 64, 715, 952, 120, 0x1a2636, 26);
+    accent_card(question_card, 0x73b9d4);
+    label(question_card, "你说", 26, 14, 800, tag_font, 0x79c7d2);
+    question_label = label(question_card, "", 26, 52, 884,
+                           body_font.font, 0xe5ecec);
+    answer_card = panel(conversation_page, 64, 850, 952, 180, 0x1d2a3a, 26);
+    accent_card(answer_card, 0xe5ae76);
+    label(answer_card, "小瑞", 26, 15, 540, tag_font, 0xf0bd83);
+    answer_label = label(answer_card, "", 26, 52, 884,
+                          body_font.font, 0xe6eeea);
     lv_obj_add_flag(question_card, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(answer_card, LV_OBJ_FLAG_HIDDEN);
-    voice_suggestions = panel(conversation_page, 64, 980, 952, 440,
-                              0x182536, 28);
+
+    voice_suggestions = panel(conversation_page, 64, 715, 952, 250,
+                              0x182536, 26);
     lv_obj_set_style_border_width(voice_suggestions, 1, 0);
     lv_obj_set_style_border_color(voice_suggestions, lv_color_hex(0x2a3b4c), 0);
-    label(voice_suggestions, "试试这样说", 30, 24, 860,
-          title_font.font, 0xdce5e4);
-    static const char *examples[] = {"现在几点了", "播放音乐", "声音小一点"};
+    label(voice_suggestions, "你可以这样说", 28, 18, 860,
+          title_font.font, 0xe5e8e6);
+    static const char *icons[] = {"时", "乐", "问"};
+    static const char *examples[] = {"现在几点了", "播放音乐", "讲个故事"};
+    static const char *hints[] = {"问问当前时间", "打开本地曲库", "和小瑞聊一聊"};
+    static const uint32_t accents[] = {0xf0b36f, 0x65c9c2, 0xb59ce8};
+    static const uint32_t card_colors[] = {0x292b38, 0x1d3039, 0x29283b};
     for (int index = 0; index < 3; ++index) {
-        lv_obj_t *suggestion = panel(voice_suggestions, 28 + index * 300, 100,
-                                     280, 250, 0x202e40, 22);
-        lv_obj_t *example = label(suggestion, examples[index], 16, 100, 248,
-                                  body_font.font, 0x8fe3c3);
-        lv_obj_set_style_text_align(example, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_t *suggestion = panel(voice_suggestions, 24 + index * 300, 82,
+                                     280, 142, card_colors[index], 20);
+        voice_suggestion_cards[index] = suggestion;
+        accent_card(suggestion, accents[index]);
+        lv_obj_t *badge = panel(suggestion, 18, 42, 58, 58,
+                                mix_color(card_colors[index], accents[index], 22),
+                                LV_RADIUS_CIRCLE);
+        lv_obj_set_style_border_width(badge, 1, LV_PART_MAIN);
+        lv_obj_set_style_border_color(badge, lv_color_hex(accents[index]), LV_PART_MAIN);
+        lv_obj_set_style_border_opa(badge, LV_OPA_70, LV_PART_MAIN);
+        lv_obj_t *icon = label(badge, icons[index], 0, 0, 58,
+                               body_font.font, accents[index]);
+        lv_obj_set_width(icon, 58);
+        lv_obj_set_style_text_align(icon, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(icon, LV_ALIGN_CENTER, 0, 0);
+        label(suggestion, examples[index], 88, 32, 180,
+              body_font.font, 0xf0eee8);
+        label(suggestion, hints[index], 88, 84, 180,
+              tag_font, mix_color(0x9eabb9, accents[index], 35));
     }
-    /* 长回答要能往下翻: 卡片竖向可滚, 文字自然高度 */
+
+    home_playing_card = panel(conversation_page, 64, 1000, 952, 190,
+                              0x202b3b, 26);
+    accent_card(home_playing_card, 0xd09b69);
+    lv_obj_add_flag(home_playing_card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(home_playing_card, open_music_page, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *music_badge = panel(home_playing_card, 24, 36, 118, 118,
+                                  0x3c3541, 24);
+    lv_obj_set_style_bg_grad_color(music_badge, lv_color_hex(0x6b4e4a), 0);
+    lv_obj_set_style_bg_grad_dir(music_badge, LV_GRAD_DIR_VER, 0);
+    lv_obj_t *music_glyph = label(music_badge, "♫", 0, 18, 118,
+                                  large_font.font, 0xf2bc79);
+    lv_obj_set_style_text_align(music_glyph, LV_TEXT_ALIGN_CENTER, 0);
+    label(home_playing_card, "当前播放", 174, 20, 600,
+          tag_font, 0xb9a88e);
+    home_playing_title = label(home_playing_card, "还没有选择歌曲", 174, 54, 690,
+                               title_font.font, 0xf2eee7);
+    lv_label_set_long_mode(home_playing_title, LV_LABEL_LONG_DOT);
+    home_playing_status = label(home_playing_card, "准备就绪", 174, 104, 290,
+                                tag_font, 0x75d2c0);
+    home_playing_detail = label(home_playing_card, "从本地曲库选择音乐", 455, 104,
+                                390, tag_font, 0x9aa8b4);
+    label(home_playing_card, "›", 870, 56, 50,
+          large_font.font, 0xd4c6b7);
+
+    lv_obj_t *wake_card = panel(conversation_page, 64, 1220, 952, 105,
+                                0x202538, 24);
+    accent_card(wake_card, 0x9887b8);
+    label(wake_card, "唤醒词", 26, 20, 150, tag_font, 0xa99bc7);
+    label(wake_card, "小瑞小瑞", 176, 15, 260, title_font.font, 0xf0eee8);
+    label(wake_card, "听到回应后，接着说出完整指令", 480, 25, 420,
+          tag_font, 0xaab4bd);
+
     lv_obj_add_flag(answer_card, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(answer_card, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(answer_card, LV_SCROLLBAR_MODE_AUTO);
@@ -1550,10 +1972,9 @@ static void build_conversation(lv_obj_t *screen) {
     lv_obj_add_state(stop_button, LV_STATE_DISABLED);
     lv_obj_add_flag(stop_button, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(stop_button);
-    lv_obj_set_pos(answer_label, 30, 82);
+    lv_obj_set_pos(answer_label, 26, 52);
     lv_obj_set_width(answer_label, 884);
 }
-
 static void build_settings(lv_obj_t *screen) {
     settings_page = panel(screen, 0, 185, 1080, 1450, 0x131b28, 0);
     lv_obj_add_flag(settings_page, LV_OBJ_FLAG_SCROLLABLE);
@@ -1562,11 +1983,17 @@ static void build_settings(lv_obj_t *screen) {
     label(settings_page, "触摸控制与语音主链路相互独立",
           76, 105, 920, body_font.font, 0x8ca5aa);
     lv_obj_t *card = panel(settings_page, 64, 240, 952, 560, 0x1b2939, 28);
-    label(card, "本机总音量（音乐 + 语音）", 40, 28, 850, title_font.font, 0xdce5e4);
-    volume_label = label(card, "等待连接", 40, 110, 800, body_font.font, 0x82c6b0);
-    volume_slider = lv_slider_create(card);
-    lv_obj_set_pos(volume_slider, 55, 200);
-    lv_obj_set_size(volume_slider, 835, 22);
+    accent_card(card, 0xe5ae76);
+    label(card, "音量控制", 40, 22, 850, title_font.font, 0xdce5e4);
+    lv_obj_t *master_section = panel(card, 20, 76, 912, 202, 0x222e3d, 22);
+    accent_card(master_section, 0xf0b36f);
+    label(master_section, "音乐与提示音 · 主音量", 24, 12, 840,
+          body_font.font, 0xf1d2a1);
+    volume_label = label(master_section, "等待连接", 24, 47, 800,
+                         body_font.font, 0x82c6b0);
+    volume_slider = lv_slider_create(master_section);
+    lv_obj_set_pos(volume_slider, 28, 91);
+    lv_obj_set_size(volume_slider, 820, 20);
     lv_slider_set_range(volume_slider, 10, 100);
     lv_obj_set_style_bg_color(volume_slider, lv_color_hex(0x274346), LV_PART_MAIN);
     lv_obj_set_style_bg_color(volume_slider, lv_color_hex(0x8fe3c3), LV_PART_INDICATOR);
@@ -1575,17 +2002,21 @@ static void build_settings(lv_obj_t *screen) {
     lv_obj_set_style_bg_color(volume_slider, lv_color_hex(0xc9f7e7), LV_PART_KNOB);
     lv_obj_add_event_cb(volume_slider, volume_changed, LV_EVENT_RELEASED, NULL);
     lv_obj_add_state(volume_slider, LV_STATE_DISABLED);
-    label(card, "10", 52, 240, 120, tag_font, 0x6a9499);
-    label(card, "50", 450, 240, 120, tag_font, 0x6a9499);
-    label(card, "100", 800, 240, 120, tag_font, 0x6a9499);
-    label(card, "小瑞语音 / TTS", 40, 292, 700, title_font.font, 0xdce5e4);
-    label(card, "只影响“我在”、回答和提示音，不改变音乐音量。", 40, 350,
-          850, body_font.font, 0x8ca5aa);
-    tts_volume_label = label(card, "读取语音音量…", 40, 395, 800,
-                             body_font.font, 0x82c6b0);
-    tts_volume_slider = lv_slider_create(card);
-    lv_obj_set_pos(tts_volume_slider, 55, 465);
-    lv_obj_set_size(tts_volume_slider, 835, 22);
+    label(master_section, "10", 28, 128, 120, tag_font, 0x8c9eaa);
+    label(master_section, "50", 430, 128, 120, tag_font, 0x8c9eaa);
+    label(master_section, "100", 790, 128, 120, tag_font, 0x8c9eaa);
+
+    lv_obj_t *voice_section = panel(card, 20, 292, 912, 248, 0x252b3b, 22);
+    accent_card(voice_section, 0xb59ce8);
+    label(voice_section, "小瑞语音音量", 24, 12, 840,
+          body_font.font, 0xd2c4f0);
+    label(voice_section, "单独调整唤醒回应、语音回答和提示音", 24, 48,
+          840, tag_font, 0xa9a8bd);
+    tts_volume_label = label(voice_section, "读取语音音量…", 24, 82, 800,
+                             body_font.font, 0xe4cb91);
+    tts_volume_slider = lv_slider_create(voice_section);
+    lv_obj_set_pos(tts_volume_slider, 28, 128);
+    lv_obj_set_size(tts_volume_slider, 820, 20);
     lv_slider_set_range(tts_volume_slider, 10, 100);
     lv_obj_set_style_bg_color(tts_volume_slider, lv_color_hex(0x274346), LV_PART_MAIN);
     lv_obj_set_style_bg_color(tts_volume_slider, lv_color_hex(0xf0d38a), LV_PART_INDICATOR);
@@ -1594,10 +2025,11 @@ static void build_settings(lv_obj_t *screen) {
     lv_obj_set_style_bg_color(tts_volume_slider, lv_color_hex(0xffedbd), LV_PART_KNOB);
     lv_obj_add_event_cb(tts_volume_slider, tts_volume_changed, LV_EVENT_RELEASED, NULL);
     lv_obj_add_state(tts_volume_slider, LV_STATE_DISABLED);
-    label(card, "10", 52, 500, 120, tag_font, 0x6a9499);
-    label(card, "55", 450, 500, 120, tag_font, 0x6a9499);
-    label(card, "100", 800, 500, 120, tag_font, 0x6a9499);
+    label(voice_section, "10", 28, 168, 120, tag_font, 0x8c9eaa);
+    label(voice_section, "55", 430, 168, 120, tag_font, 0x8c9eaa);
+    label(voice_section, "100", 790, 168, 120, tag_font, 0x8c9eaa);
     lv_obj_t *pairing = panel(settings_page, 64, 830, 952, 470, 0x202c3c, 28);
+    accent_card(pairing, 0x70b9d1);
     label(pairing, "手机扫码连接音乐", 40, 24, 800, title_font.font, 0xdce5e4);
     pairing_qr_canvas = lv_canvas_create(pairing);
     lv_canvas_set_buffer(pairing_qr_canvas, pairing_qr_pixels, PAIRING_QR_SIZE,
@@ -1607,13 +2039,16 @@ static void build_settings(lv_obj_t *screen) {
     pairing_code_label = label(pairing, "正在读取音乐服务配对状态…", 340, 102,
                                560, body_font.font, 0x82c6b0);
     pairing_url_label = label(pairing, "", 340, 166, 560, tag_font, 0x8ca5aa);
-    label(pairing, "手机连接同一局域网后扫码；确认绑定即可控制音乐。",
+    pairing_hint_label = label(pairing,
+          "手机连接同一局域网后扫码；确认绑定即可控制音乐。",
           340, 220, 560, tag_font, 0x8ca5aa);
     pairing_refresh_button = button(pairing, "生成扫码配对码", 340, 300, 540,
                                      pairing_refresh, NULL);
+    pairing_set_layout(false);
     (void)pairing_refresh_button;
 
     lv_obj_t *details = panel(settings_page, 64, 1330, 952, 470, 0x1b2939, 28);
+    accent_card(details, 0xb59ce8);
     label(details, "设备与连接", 40, 38, 800, title_font.font, 0xdce5e4);
     label(details, "语音服务", 40, 120, 280, body_font.font, 0x8ca5aa);
     service_label = label(details, "未连接", 320, 120, 560, body_font.font, 0x82c6b0);
@@ -1644,46 +2079,61 @@ static void build_settings(lv_obj_t *screen) {
     lv_obj_add_flag(settings_page, LV_OBJ_FLAG_HIDDEN);
 }
 
+static lv_obj_t *create_transport_icon(lv_obj_t *parent, lv_color32_t *pixels,
+                                       int x, int y) {
+    lv_obj_t *icon = lv_canvas_create(parent);
+    lv_obj_remove_style_all(icon);
+    lv_obj_set_pos(icon, x, y);
+    lv_obj_set_size(icon, XR_TRANSPORT_ICON_SIZE, XR_TRANSPORT_ICON_SIZE);
+    lv_obj_clear_flag(icon, LV_OBJ_FLAG_CLICKABLE);
+    lv_canvas_set_buffer(icon, pixels, XR_TRANSPORT_ICON_SIZE,
+                         XR_TRANSPORT_ICON_SIZE, LV_IMG_CF_TRUE_COLOR_ALPHA);
+    lv_canvas_fill_bg(icon, lv_color_black(), LV_OPA_TRANSP);
+    return icon;
+}
+
 static void build_music_page(lv_obj_t *screen) {
-    music_page = panel(screen, 0, 185, 1080, 1450, 0x101625, 0);
+    music_page = panel(screen, 0, 0, 1080, 1920, 0x0a1220, 0);
     lv_obj_add_flag(music_page, LV_OBJ_FLAG_HIDDEN);
-    label(music_page, "正在播放", 64, 30, 650, large_font.font, 0xf2f0e8);
-    music_library_return_button = button(music_page, "返回曲库", 820, 18,
-                                         196, open_music_library, NULL);
-    music_status_label = label(music_page, "正在连接本机音乐服务…", 68, 108,
-                               700, body_font.font, 0x8fe3c3);
-    music_tempo_pill = panel(music_page, 814, 112, 194, 48,
-                             0x24343f, LV_RADIUS_CIRCLE);
-    lv_obj_set_style_border_width(music_tempo_pill, 1, 0);
-    lv_obj_set_style_border_color(music_tempo_pill, lv_color_hex(0x51616a), 0);
-    music_tempo_label = label(music_tempo_pill, "-- BPM", 0, 6, 194,
-                              tag_font, 0xc0d5d0);
+    label(music_page, "♫", 42, 19, 42, title_font.font, 0xffb55d);
+    label(music_page, "小瑞音乐", 91, 17, 330, title_font.font, 0xf4eee5);
+    music_back_button = button(music_page, "‹", 42, 77, 78,
+                               open_music_library, NULL);
+    lv_obj_set_style_bg_opa(music_back_button, LV_OPA_0, 0);
+    lv_obj_set_style_border_width(music_back_button, 0, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(music_back_button, 0),
+                               large_font.font, 0);
+    music_library_return_button = music_back_button;
+    music_player_heading = label(music_page, "正在播放", 326, 82, 428,
+                                 title_font.font, 0xf4eee5);
+    lv_obj_set_style_text_align(music_player_heading, LV_TEXT_ALIGN_CENTER, 0);
+    music_more_button = label(music_page, "•••", 948, 93, 90,
+                              title_font.font, 0xe4e2df);
+    lv_obj_set_style_text_align(music_more_button, LV_TEXT_ALIGN_CENTER, 0);
+    music_status_label = label(music_page, "已连接 · Snapcast", 108, 160,
+                               440, body_font.font, 0xf0c17b);
+    label(music_page, "▱  多房间同步播放  ›", 574, 160, 270,
+          body_font.font, 0xcbd0d8);
+    music_tempo_pill = panel(music_page, 864, 157, 150, 40,
+                             0x283345, LV_RADIUS_CIRCLE);
+    lv_obj_set_style_bg_opa(music_tempo_pill, LV_OPA_80, 0);
+    lv_obj_set_style_border_width(music_tempo_pill, 0, 0);
+    music_tempo_label = label(music_tempo_pill, "-- BPM", 0, 4, 150,
+                              tag_font, 0xf4d3a1);
     lv_obj_set_style_text_align(music_tempo_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_add_flag(music_tempo_pill, LV_OBJ_FLAG_HIDDEN);
 
-    /* A thin bezel plus 64 interpolated radial bars forms a continuous ring.
-     * The ring is driven only by the vendor beat plugin's shared-memory data. */
-    lv_obj_t *ring_back = panel(music_page, 160, 180, 760, 760,
-                                0x1a2133, LV_RADIUS_CIRCLE);
-    lv_obj_set_style_bg_opa(ring_back, LV_OPA_20, 0);
-    lv_obj_set_style_border_width(ring_back, 1, 0);
-    lv_obj_set_style_border_color(ring_back, lv_color_hex(0x41445c), 0);
-    music_visualizer_glow = panel(music_page, 350, 370, 380, 380,
-                                  0x2b293b, LV_RADIUS_CIRCLE);
-    lv_obj_set_style_bg_opa(music_visualizer_glow, LV_OPA_20, 0);
-    lv_obj_set_style_border_width(music_visualizer_glow, 2, 0);
-    lv_obj_set_style_border_color(music_visualizer_glow, lv_color_hex(0x51465a), 0);
+    music_visualizer_glow = panel(music_page, 52, 870, 976, 92,
+                                  0x3f3340, 36);
+    lv_obj_set_style_bg_opa(music_visualizer_glow, LV_OPA_0, 0);
+    lv_obj_set_style_border_width(music_visualizer_glow, 0, 0);
     for (int index = 0; index < XR_MUSIC_VIS_BARS; ++index) {
-        float angle = (float)index * 6.28318530718f / XR_MUSIC_VIS_BARS -
-                      1.57079632679f;
-        music_visualizer_unit_x[index] = cosf(angle);
-        music_visualizer_unit_y[index] = sinf(angle);
         music_visualizer_bars[index] = lv_line_create(music_page);
         lv_obj_remove_style_all(music_visualizer_bars[index]);
         lv_obj_set_pos(music_visualizer_bars[index], 0, 0);
-        lv_obj_set_size(music_visualizer_bars[index], 1080, 1450);
+        lv_obj_set_size(music_visualizer_bars[index], 1080, 1920);
         lv_obj_clear_flag(music_visualizer_bars[index], LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_line_width(music_visualizer_bars[index], 5, 0);
+        lv_obj_set_style_line_width(music_visualizer_bars[index], 7, 0);
         lv_obj_set_style_line_rounded(music_visualizer_bars[index], true, 0);
         lv_obj_set_style_line_opa(music_visualizer_bars[index], LV_OPA_0, 0);
         lv_obj_set_style_line_color(music_visualizer_bars[index],
@@ -1691,88 +2141,46 @@ static void build_music_page(lv_obj_t *screen) {
     }
     update_music_visualizer(NULL, 0, false);
     music_player_art = lv_canvas_create(music_page);
-    lv_obj_set_pos(music_player_art, 290, 310);
-    lv_obj_set_size(music_player_art, 500, 500);
-    /* The larger transparent disc sits close to, but does not cover, the live ring. */
-    draw_music_art(music_player_art, music_art_large, 500);
+    lv_obj_set_pos(music_player_art, 62, 240);
+    lv_obj_set_size(music_player_art, 956, 620);
+    lv_obj_set_style_radius(music_player_art, 34, 0);
+    lv_obj_set_style_clip_corner(music_player_art, true, 0);
+    draw_music_art(music_player_art, music_art_large, 956, 620);
+    music_art_loaded = load_music_cover(music_art_large, 956, 620);
+    if (music_art_loaded)
+        lv_canvas_set_buffer(music_player_art, music_art_large, 956, 620,
+                             LV_IMG_CF_TRUE_COLOR_ALPHA);
+    lv_obj_set_width(music_player_art, 956);
+    lv_obj_move_foreground(music_visualizer_bars[0]);
+    for (int index = 1; index < XR_MUSIC_VIS_BARS; ++index)
+        lv_obj_move_foreground(music_visualizer_bars[index]);
+    lv_obj_move_foreground(music_tempo_pill);
 
-    /* A beat-synced halo and a fine waveform sit around the record label.
-     * Both use vendor analysis data; no audio samples are copied to the UI. */
-    for (int index = 0; index < XR_MUSIC_WAVE_LINES; ++index) {
-        float angle = (float)index * 6.28318530718f / XR_MUSIC_WAVE_LINES -
-                      1.57079632679f;
-        music_inner_wave_unit_x[index] = cosf(angle);
-        music_inner_wave_unit_y[index] = sinf(angle);
-        music_inner_wave_lines[index] = lv_line_create(music_page);
-        lv_obj_remove_style_all(music_inner_wave_lines[index]);
-        lv_obj_set_pos(music_inner_wave_lines[index], 0, 0);
-        lv_obj_set_size(music_inner_wave_lines[index], 1080, 1450);
-        lv_obj_clear_flag(music_inner_wave_lines[index], LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_line_width(music_inner_wave_lines[index], 1, 0);
-        lv_obj_set_style_line_rounded(music_inner_wave_lines[index], true, 0);
-        lv_obj_set_style_line_color(music_inner_wave_lines[index],
-            lv_color_hex(visualizer_color(index * XR_MUSIC_VIS_BARS /
-                                          XR_MUSIC_WAVE_LINES)), 0);
-        lv_obj_set_style_line_opa(music_inner_wave_lines[index], LV_OPA_0, 0);
-    }
-    music_center_pulse = lv_obj_create(music_page);
-    lv_obj_remove_style_all(music_center_pulse);
-    lv_obj_set_pos(music_center_pulse, 442, 462);
-    lv_obj_set_size(music_center_pulse, 196, 196);
-    lv_obj_set_style_radius(music_center_pulse, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_opa(music_center_pulse, LV_OPA_0, 0);
-    lv_obj_set_style_border_width(music_center_pulse, 3, 0);
-    lv_obj_set_style_border_color(music_center_pulse,
-                                  lv_color_hex(0x68cfc4), 0);
-    lv_obj_set_style_border_opa(music_center_pulse, LV_OPA_0, 0);
-    lv_obj_set_style_transform_zoom(music_center_pulse, 256, 0);
-    lv_obj_clear_flag(music_center_pulse, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(music_center_pulse, LV_OBJ_FLAG_HIDDEN);
-
-    /* A moving spectral orbit sits between the record label and its radial
-     * waveform. It is drawn last so the bright segment stays visible above
-     * the fine waveform rather than disappearing beneath it. */
-    music_center_arc = lv_arc_create(music_page);
-    lv_obj_remove_style_all(music_center_arc);
-    lv_obj_set_pos(music_center_arc, 426, 446);
-    lv_obj_set_size(music_center_arc, 228, 228);
-    lv_arc_set_bg_angles(music_center_arc, 0, 360);
-    lv_arc_set_angles(music_center_arc, 0, 82);
-    lv_obj_set_style_arc_width(music_center_arc, 2, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(music_center_arc, lv_color_hex(0x607580), LV_PART_MAIN);
-    lv_obj_set_style_arc_opa(music_center_arc, LV_OPA_20, LV_PART_MAIN);
-    lv_obj_set_style_arc_width(music_center_arc, 4, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(music_center_arc, lv_color_hex(0x68cfc4), LV_PART_INDICATOR);
-    lv_obj_set_style_arc_opa(music_center_arc, LV_OPA_0, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_opa(music_center_arc, LV_OPA_0, LV_PART_KNOB);
-    lv_obj_clear_flag(music_center_arc, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(music_center_arc, LV_OBJ_FLAG_HIDDEN);
-
-    music_title_label = label(music_page, "还没有选择歌曲", 68, 1015,
-                              944, title_font.font, 0xf2f0e8);
+    music_title_label = label(music_page, "还没有选择歌曲", 68, 977,
+                              944, title_font.font, 0xf4eee5);
     lv_obj_set_style_text_align(music_title_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(music_title_label, LV_LABEL_LONG_DOT);
     lv_obj_set_width(music_title_label, 944);
-    music_subtitle_label = label(music_page, "从本地曲库选一首开始播放", 68, 1066, 944,
-                                 tag_font, 0x9db4bd);
+    music_subtitle_label = label(music_page, "从曲库选择音乐开始播放", 68, 1040, 944,
+                                 body_font.font, 0xa7b0bd);
     lv_obj_set_style_text_align(music_subtitle_label, LV_TEXT_ALIGN_CENTER, 0);
-    music_elapsed_label = label(music_page, "0:00", 80, 1102, 180,
-                                tag_font, 0xb7c5cb);
-    music_duration_label = label(music_page, "--:--", 820, 1102, 180,
-                                 tag_font, 0x8999a4);
+    music_elapsed_label = label(music_page, "0:00", 64, 1139, 180,
+                                tag_font, 0xb7b8c4);
+    music_duration_label = label(music_page, "--:--", 836, 1139, 180,
+                                 tag_font, 0xb7b8c4);
     lv_obj_set_style_text_align(music_duration_label, LV_TEXT_ALIGN_RIGHT, 0);
     music_progress_bar = lv_slider_create(music_page);
-    lv_obj_set_pos(music_progress_bar, 82, 1138);
-    lv_obj_set_size(music_progress_bar, 916, 24);
+    lv_obj_set_pos(music_progress_bar, 64, 1110);
+    lv_obj_set_size(music_progress_bar, 952, 22);
     lv_slider_set_range(music_progress_bar, 0, 1000);
     lv_slider_set_value(music_progress_bar, 0, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(music_progress_bar, lv_color_hex(0x303b4c), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(music_progress_bar, lv_color_hex(0x3a3e4c), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(music_progress_bar, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_radius(music_progress_bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(music_progress_bar, lv_color_hex(0xe5ae73), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(music_progress_bar, lv_color_hex(0xf2a451), LV_PART_INDICATOR);
     lv_obj_set_style_bg_opa(music_progress_bar, LV_OPA_COVER, LV_PART_INDICATOR);
     lv_obj_set_style_radius(music_progress_bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(music_progress_bar, lv_color_hex(0xffe4b6), LV_PART_KNOB);
+    lv_obj_set_style_bg_color(music_progress_bar, lv_color_hex(0xffe8ca), LV_PART_KNOB);
     lv_obj_set_style_radius(music_progress_bar, LV_RADIUS_CIRCLE, LV_PART_KNOB);
     lv_obj_set_style_bg_color(music_progress_bar, lv_color_hex(0x252f3e), LV_PART_MAIN | LV_STATE_DISABLED);
     lv_obj_set_style_bg_color(music_progress_bar, lv_color_hex(0x52606d), LV_PART_INDICATOR | LV_STATE_DISABLED);
@@ -1781,46 +2189,85 @@ static void build_music_page(lv_obj_t *screen) {
     lv_obj_add_event_cb(music_progress_bar, music_seek_event, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(music_progress_bar, music_seek_event, LV_EVENT_RELEASED, NULL);
     lv_obj_add_state(music_progress_bar, LV_STATE_DISABLED);
-    music_previous_button = button(music_page, "上一首", 76, 1190, 250,
+    music_previous_button = button(music_page, "", 190, 1224, 180,
                                    music_previous, NULL);
+    lv_obj_set_style_pad_all(music_previous_button, 0, 0);
     lv_obj_set_style_bg_opa(music_previous_button, LV_OPA_0, 0);
     lv_obj_set_style_border_width(music_previous_button, 0, 0);
-    music_toggle_button = button(music_page, "暂无曲目", 374, 1178, 332,
+    lv_obj_set_style_bg_opa(music_previous_button, LV_OPA_0, LV_STATE_DISABLED);
+    lv_obj_set_style_border_width(music_previous_button, 0, LV_STATE_DISABLED);
+    lv_obj_add_flag(lv_obj_get_child(music_previous_button, 0), LV_OBJ_FLAG_HIDDEN);
+    music_previous_icon = create_transport_icon(music_previous_button,
+        music_previous_icon_pixels, 58, 15);
+    music_toggle_button = button(music_page, "", 462, 1197, 156,
                                  music_toggle, NULL);
-    lv_obj_set_height(music_toggle_button, 112);
+    lv_obj_set_style_pad_all(music_toggle_button, 0, 0);
+    lv_obj_add_flag(lv_obj_get_child(music_toggle_button, 0), LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_size(music_toggle_button, 156, 156);
     lv_obj_set_style_radius(music_toggle_button, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(music_toggle_button, lv_color_hex(0x23a99b), 0);
-    lv_obj_set_style_bg_grad_color(music_toggle_button, lv_color_hex(0x176d69), 0);
+    lv_obj_set_style_bg_color(music_toggle_button, lv_color_hex(0xffc36a), 0);
+    lv_obj_set_style_bg_grad_color(music_toggle_button, lv_color_hex(0xec934a), 0);
     lv_obj_set_style_bg_grad_dir(music_toggle_button, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_bg_opa(music_toggle_button, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(music_toggle_button, lv_color_hex(0x65dfc7), 0);
+    lv_obj_set_style_bg_color(music_toggle_button, lv_color_hex(0xffb55d),
+                              LV_STATE_DISABLED);
+    lv_obj_set_style_bg_grad_color(music_toggle_button, lv_color_hex(0xe8904a),
+                                   LV_STATE_DISABLED);
+    lv_obj_set_style_bg_opa(music_toggle_button, LV_OPA_COVER,
+                            LV_STATE_DISABLED);
+    lv_obj_set_style_border_color(music_toggle_button, lv_color_hex(0xffca88),
+                                  LV_STATE_DISABLED);
+    lv_obj_set_style_border_width(music_toggle_button, 2, LV_STATE_DISABLED);
+    lv_obj_set_style_border_color(music_toggle_button, lv_color_hex(0xffd799), 0);
     lv_obj_set_style_border_width(music_toggle_button, 2, 0);
-    lv_obj_set_style_shadow_width(music_toggle_button, 26, 0);
-    lv_obj_set_style_shadow_color(music_toggle_button, lv_color_hex(0x168f87), 0);
-    lv_obj_set_style_shadow_opa(music_toggle_button, LV_OPA_50, 0);
-    music_play_caption = lv_obj_get_child(music_toggle_button, 0);
-    lv_obj_set_style_text_font(music_play_caption, title_font.font, 0);
-    music_next_button = button(music_page, "下一首", 754, 1190, 250,
+    lv_obj_set_style_shadow_width(music_toggle_button, 30, 0);
+    lv_obj_set_style_shadow_color(music_toggle_button, lv_color_hex(0xffa74c), 0);
+    lv_obj_set_style_shadow_opa(music_toggle_button, LV_OPA_40, 0);
+    music_play_icon = create_transport_icon(music_toggle_button,
+        music_play_icon_pixels, 46, 46);
+    set_music_play_icon(false);
+    music_next_button = button(music_page, "", 710, 1224, 180,
                                music_next, NULL);
+    lv_obj_set_style_pad_all(music_next_button, 0, 0);
     lv_obj_set_style_bg_opa(music_next_button, LV_OPA_0, 0);
     lv_obj_set_style_border_width(music_next_button, 0, 0);
-    music_volume_label = label(music_page, "音乐音量  35%", 76, 1324,
-                               900, tag_font, 0xa5bdb9);
+    lv_obj_set_style_bg_opa(music_next_button, LV_OPA_0, LV_STATE_DISABLED);
+    lv_obj_set_style_border_width(music_next_button, 0, LV_STATE_DISABLED);
+    lv_obj_add_flag(lv_obj_get_child(music_next_button, 0), LV_OBJ_FLAG_HIDDEN);
+    music_next_icon = create_transport_icon(music_next_button,
+        music_next_icon_pixels, 58, 15);
+    update_music_transport_icons();
+    lv_obj_t *output_card = panel(music_page, 38, 1430, 1004, 108,
+                                  0x202a3d, 28);
+    lv_obj_set_style_bg_opa(output_card, LV_OPA_80, 0);
+    lv_obj_set_style_border_width(output_card, 1, 0);
+    lv_obj_set_style_border_color(output_card, lv_color_hex(0x41485a), 0);
+    label(output_card, "◉", 34, 27, 58, title_font.font, 0xffbd67);
+    lv_obj_t *divider = panel(output_card, 128, 24, 2, 60, 0x697080, 0);
+    (void)divider;
+    label(output_card, "Snapcast  ·  多房间同步播放", 162, 26, 760,
+          body_font.font, 0xf0edf0);
+    label(output_card, "›", 930, 24, 40, title_font.font, 0xc6c4ce);
+
+    music_volume_label = label(music_page, "音量", 56, 1586,
+                               92, body_font.font, 0xe4d8c9);
+    music_volume_percent_label = label(music_page, "35%", 948, 1586,
+                                       72, body_font.font, 0xd2cdd0);
     music_volume_slider = lv_slider_create(music_page);
-    lv_obj_set_pos(music_volume_slider, 82, 1374);
-    lv_obj_set_size(music_volume_slider, 916, 26);
+    lv_obj_set_pos(music_volume_slider, 166, 1601);
+    lv_obj_set_size(music_volume_slider, 744, 24);
     lv_slider_set_range(music_volume_slider, 0, 100);
     lv_slider_set_value(music_volume_slider, music_volume, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(music_volume_slider, lv_color_hex(0x344052), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(music_volume_slider, lv_color_hex(0x8fe3c3), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(music_volume_slider, lv_color_hex(0xd7fff0), LV_PART_KNOB);
+    lv_obj_set_style_bg_color(music_volume_slider, lv_color_hex(0x454858), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(music_volume_slider, lv_color_hex(0xf2a451), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(music_volume_slider, lv_color_hex(0xffe3c0), LV_PART_KNOB);
     lv_obj_set_style_bg_color(music_volume_slider, lv_color_hex(0x252f3e), LV_PART_MAIN | LV_STATE_DISABLED);
     lv_obj_set_style_bg_color(music_volume_slider, lv_color_hex(0x465365), LV_PART_INDICATOR | LV_STATE_DISABLED);
     lv_obj_set_style_bg_color(music_volume_slider, lv_color_hex(0x71868b), LV_PART_KNOB | LV_STATE_DISABLED);
     lv_obj_add_event_cb(music_volume_slider, music_volume_changed, LV_EVENT_RELEASED, NULL);
     set_music_controls(false, false);
-    label(music_page, "0", 80, 1418, 80, tag_font, 0x66868a);
-    label(music_page, "100", 908, 1418, 88, tag_font, 0x66868a);
+    label(music_page, "0", 164, 1641, 80, tag_font, 0x83909e);
+    label(music_page, "100", 840, 1641, 88, tag_font, 0x83909e);
 }
 
 static void build_music_library_page(lv_obj_t *screen) {
@@ -1839,7 +2286,12 @@ static void build_music_library_page(lv_obj_t *screen) {
     lv_obj_set_pos(music_home_art, 28, 28);
     lv_obj_set_style_radius(music_home_art, 24, 0);
     lv_obj_set_style_clip_corner(music_home_art, true, 0);
-    draw_music_art(music_home_art, music_art_small, 220);
+    draw_music_art(music_home_art, music_art_small, 220, 220);
+    if (music_art_loaded) {
+        make_music_cover_thumbnail();
+        lv_canvas_set_buffer(music_home_art, music_art_small, 220, 220,
+                             LV_IMG_CF_TRUE_COLOR_ALPHA);
+    }
     music_home_state_label = label(now, "准备就绪", 280, 28, 500,
                                    body_font.font, 0x8fe3c3);
     music_now_label = label(now, "正在读取播放状态…", 280, 76, 690,
@@ -1850,7 +2302,20 @@ static void build_music_library_page(lv_obj_t *screen) {
           body_font.font, 0x9db4bd);
     button(now, "打开播放页", 280, 184, 300, show_music_player, NULL);
 
-    label(music_library_page, "本地曲库", 54, 450, 600, large_font.font, 0xf2f0e8);
+    music_library_local_tab = button(music_library_page, "本地音乐", 54, 444, 444,
+                                     select_local_music_library, NULL);
+    music_library_ma_tab = button(music_library_page, "Music Assistant", 520, 444, 444,
+                                  select_ma_music_library, NULL);
+    for (int index = 0; index < 2; ++index) {
+        lv_obj_t *tab = index ? music_library_ma_tab : music_library_local_tab;
+        lv_obj_set_height(tab, 58);
+        lv_obj_set_style_radius(tab, 24, 0);
+        lv_obj_set_style_border_width(tab, 1, 0);
+        lv_obj_set_style_bg_opa(tab, LV_OPA_COVER, 0);
+        lv_obj_set_style_shadow_width(tab, 12, 0);
+        lv_obj_set_style_shadow_opa(tab, LV_OPA_20, 0);
+    }
+    update_music_library_tabs();
     music_library_hint = label(music_library_page, "设备中的音乐 · 点击即可播放", 58, 518, 880,
                                body_font.font, 0x91a7b0);
     music_library_list = lv_obj_create(music_library_page);
@@ -1863,6 +2328,7 @@ static void build_music_library_page(lv_obj_t *screen) {
     lv_obj_clear_flag(music_library_list, LV_OBJ_FLAG_SCROLL_ELASTIC);
     music_empty_card = panel(music_library_page, 54, 586, 972, 500,
                              0x1a2737, 30);
+    accent_card(music_empty_card, 0x70b9d1);
     lv_obj_set_style_border_width(music_empty_card, 1, 0);
     lv_obj_set_style_border_color(music_empty_card, lv_color_hex(0x2a3c50), 0);
     music_empty_title = label(music_empty_card, "正在读取本地曲库…", 42, 66,
@@ -1939,7 +2405,7 @@ static void refresh_music(uint64_t now_ms) {
             if (music_empty_detail)
                 lv_label_set_text(music_empty_detail,
                                   "本机音乐服务暂时没有响应。请稍后刷新；\n小瑞语音仍可正常使用。");
-            lv_label_set_text(music_play_caption, "播放");
+            set_music_play_icon(false);
         }
     }
 }
@@ -1963,39 +2429,56 @@ static void build_ui(void) {
         build_degraded_ui(screen);
         return;
     }
-    label(screen, "X I A O R U I", 74, 57, 500, &lv_font_montserrat_28, 0x8fe3c3);
-    clock_label = label(screen, "--:--", 814, 49, 200, &lv_font_montserrat_32, 0xf2f0e8);
-    date_label = label(screen, "", 740, 95, 274, tag_font, 0x6a9499);
+    app_header = panel(screen, 0, 0, 1080, 185, 0x0b111a, 0);
+    label(app_header, "X I A O R U I", 74, 57, 500, &lv_font_montserrat_28, 0x8fe3c3);
+    clock_label = label(app_header, "--:--", 814, 49, 200, &lv_font_montserrat_32, 0xf2f0e8);
+    date_label = label(app_header, "", 740, 95, 274, tag_font, 0x6a9499);
     lv_obj_set_style_text_align(date_label, LV_TEXT_ALIGN_RIGHT, 0);
-    label(screen, "小瑞 · 你的端侧语音伙伴", 74, 109, 900, body_font.font, 0x7f9ea0);
+    label(app_header, "小瑞 · 你的端侧语音伙伴", 74, 109, 900, body_font.font, 0x7f9ea0);
     build_conversation(screen);
     build_settings(screen);
     build_music_page(screen);
     build_music_library_page(screen);
     connection_label = label(screen, "语音服务尚未连接", 76, 1650, 930,
                              body_font.font, 0x8ca5aa);
-    lv_obj_t *navigation_bar = panel(screen, 24, 1700, 1032, 158, 0x111c2b, 34);
+    navigation_bar = panel(screen, 0, 1700, 1080, 158, 0x121a28, 34);
     lv_obj_set_style_border_width(navigation_bar, 1, 0);
     lv_obj_set_style_border_color(navigation_bar, lv_color_hex(0x27384a), 0);
-    static const char *icons[] = {"◉", "♫", "•••"};
-    static const char *titles[] = {"语音", "音乐", "设置"};
+    static const char *icons[] = {"", "♫", "•••"};
+    static const char *titles[] = {"首页", "曲库", "设置"};
     for (int index = 0; index < 3; ++index) {
         lv_obj_t *item = lv_btn_create(navigation_bar);
         navigation_items[index] = item;
-        lv_obj_set_pos(item, 12 + index * 336, 10);
-        lv_obj_set_size(item, 320, 138);
-        lv_obj_set_style_radius(item, 26, 0);
-        lv_obj_set_style_bg_color(item, lv_color_hex(0x111c2b), 0);
-        lv_obj_set_style_border_width(item, 1, 0);
-        lv_obj_set_style_border_color(item, lv_color_hex(0x27384a), 0);
+        lv_obj_set_pos(item, index * 360, 0);
+        lv_obj_set_size(item, 360, 142);
+        lv_obj_set_style_radius(item, 0, 0);
+        lv_obj_set_style_bg_opa(item, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(item, 0, 0);
         lv_obj_set_style_shadow_width(item, 0, 0);
-        lv_obj_t *mark = label(item, icons[index], 0, 16, 300, title_font.font,
+        lv_obj_t *mark = label(item, icons[index], 0, 10, 360, title_font.font,
                                0x82979a);
         navigation_marks[index] = mark;
         lv_obj_set_style_text_align(mark, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_t *caption = label(item, titles[index], 0, 78, 300, body_font.font,
+        if (index == 0) {
+            for (int line = 0; line < 5; ++line) {
+                navigation_home_lines[line] = lv_line_create(item);
+                lv_obj_remove_style_all(navigation_home_lines[line]);
+                lv_obj_set_pos(navigation_home_lines[line], 0, 0);
+                lv_obj_set_size(navigation_home_lines[line], 360, 142);
+                lv_line_set_points(navigation_home_lines[line],
+                                   navigation_home_points[line], 2);
+                lv_obj_set_style_line_width(navigation_home_lines[line], 4, 0);
+                lv_obj_set_style_line_rounded(navigation_home_lines[line], true, 0);
+                lv_obj_set_style_line_color(navigation_home_lines[line],
+                                            lv_color_hex(0x82979a), 0);
+            }
+        }
+        lv_obj_t *caption = label(item, titles[index], 0, 76, 360, body_font.font,
                                   0xd9e9e7);
         lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
+        navigation_underlines[index] = panel(item, 130, 132, 100, 6,
+                                             0xffb45d, LV_RADIUS_CIRCLE);
+        lv_obj_add_flag(navigation_underlines[index], LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_event_cb(item, index == 1 ? open_music_library : navigation,
                             LV_EVENT_CLICKED, index == 2 ? (void *)1 : NULL);
     }
@@ -2051,6 +2534,12 @@ static void refresh(lv_timer_t *timer) {
     const xr_ui_message_t *status = xr_ui_client_status();
     uint32_t state = demo ? (uint32_t)((now_ms / 5000) % 4) : status->state;
     if (state > XR_UI_VOICE_ERROR) state = XR_UI_READY;
+    if (home_soundscape_hint) {
+        const char *hint = demo ? "预览模式 · 语音服务未连接" :
+            connected ? "语音在线 · 本地唤醒已就绪" : "等待本机语音服务连接";
+        if (strcmp(lv_label_get_text(home_soundscape_hint), hint))
+            lv_label_set_text(home_soundscape_hint, hint);
+    }
     /* ★ 启动后先显示 1.5 秒"等待语音服务连接"再切真实状态(2026-11-20
      *   用户反馈: UI 秒连上前端时这句一闪而过, 根本看不到)。用
      *   displayed_state 的特殊值锁住, 等宽限期结束再按真实状态刷新;
@@ -2165,105 +2654,52 @@ static void refresh(lv_timer_t *timer) {
             if (!demo) lv_label_set_text(tts_volume_label, "前端不支持独立语音音量，请更新语音服务");
         }
     }
-    /* 麦克风电平: 眼睛和光圈跟着人说话亮起来 */
+    /* 麦克风电平驱动首页声场；静音时停在低幅度的静态波形。 */
     int target_level = connected ? (int)status->level : 0;
-    /* 整数除法在差值 <4 时得 0, 直接加会停在离目标 3 的地方(和前端同款坑),
-       保证每次至少走 1, 静音时才能真的回到待机微光 */
     int level_delta = target_level - ui_level;
-    if (level_delta)
-    {
+    if (level_delta) {
         int step = level_delta / 4;
         if (step == 0) step = level_delta > 0 ? 1 : -1;
         ui_level += step;
     }
     if (ui_level < 0) ui_level = 0;
     if (ui_level > 100) ui_level = 100;
-    int glow = ui_level + IDLE_GLOW;
-    if (glow > 100) glow = 100;
     uint32_t accent = connected || demo ? state_palette[state] : 0x506369;
-    uint32_t eye_color = mix_color(0x203e3e, accent, 22 + glow * 58 / 100);
-    uint32_t ring_color = mix_color(0x182c31, accent, 18 + glow * 52 / 100);
-    uint32_t face_color = mix_color(0x142b31, accent, 10 + glow * 24 / 100);
     if (voice_meter_fill) {
-        int meter_width = connected ? ui_level * 260 / 100 : 0;
+        int meter_width = connected ? ui_level * 510 / 100 : 0;
         if (ui_level > 0 && meter_width < 4) meter_width = 4;
         if (lv_obj_get_width(voice_meter_fill) != meter_width)
             lv_obj_set_width(voice_meter_fill, meter_width);
         lv_obj_set_style_bg_color(voice_meter_fill,
                                   lv_color_hex(connected ? accent : 0x536273), 0);
     }
-    if (eye_color != displayed_eye_color)
-    {
-        displayed_eye_color = eye_color;
-        for (int index = 0; index < 2; index++)
-            lv_obj_set_style_bg_color(eyes[index], lv_color_hex(eye_color), 0);
-    }
-    if (ring_color != displayed_ring_color)
-    {
-        displayed_ring_color = ring_color;
-        if (halo) {
-            lv_obj_set_style_border_color(halo, lv_color_hex(ring_color), 0);
-            lv_obj_set_style_shadow_color(halo, lv_color_hex(mix_color(ring_color,
-                                                    0x168f87, glow / 2)), 0);
-            lv_obj_set_style_shadow_width(halo, 16 + glow / 2, 0);
-            lv_obj_set_style_shadow_opa(halo, (lv_opa_t)(18 + glow / 2), 0);
-        }
-    }
-    if (face_color != displayed_face_color)
-    {
-        displayed_face_color = face_color;
-        if (voice_face) lv_obj_set_style_bg_color(voice_face, lv_color_hex(face_color), 0);
-    }
-    uint32_t mouth_color = connected || demo ? accent : 0x506369;
-    if (mouth_color != displayed_mouth_color)
-    {
-        displayed_mouth_color = mouth_color;
-        if (voice_mouth) lv_obj_set_style_bg_color(voice_mouth,
-                                                   lv_color_hex(mouth_color), 0);
-    }
-    if (service_label)
-    {
+    int wave_level = connected || demo ? ui_level : 0;
+    if (state == XR_UI_SPEAKING && wave_level < 22) wave_level = 22;
+    if (conversation_page &&
+        !lv_obj_has_flag(conversation_page, LV_OBJ_FLAG_HIDDEN))
+        update_home_soundscape(wave_level, wave_level > 0 ? now_ms : 0);
+    if (service_label) {
         const char *service = connected ? "已连接 · 本机 IPC" : "未连接";
         if (strcmp(lv_label_get_text(service_label), service))
             lv_label_set_text(service_label, service);
     }
-    if (detail_volume)
-    {
+    if (detail_volume) {
         const char *phase = connected ? state_text[state] : "--";
         if (strcmp(lv_label_get_text(detail_volume), phase))
             lv_label_set_text(detail_volume, phase);
     }
-    if (uptime_label)
-    {
+    if (uptime_label) {
         char value[32];
         snprintf(value, sizeof(value), "%u 分钟", (unsigned int)((now_ms - started_ms) / 60000));
         if (strcmp(lv_label_get_text(uptime_label), value))
             lv_label_set_text(uptime_label, value);
     }
-    if (memory_label && now_ms - last_memory_ms > 5000)
-    {
+    if (memory_label && now_ms - last_memory_ms > 5000) {
         last_memory_ms = now_ms;
         char value[32];
         snprintf(value, sizeof(value), "%d MB", read_rss_kb() / 1024);
         if (strcmp(lv_label_get_text(memory_label), value))
             lv_label_set_text(memory_label, value);
-    }
-    int eye_height = eye_height_at(now_ms, state == XR_UI_SPEAKING);
-    for (int index = 0; index < 2; index++)
-    {
-        if (lv_obj_get_height(eyes[index]) != eye_height)
-        {
-            lv_obj_set_height(eyes[index], eye_height);
-            lv_obj_set_y(eyes[index], 163 + (86 - eye_height) / 2);
-        }
-    }
-    int mouth_height = state == XR_UI_SPEAKING
-        ? 12 + (int)((now_ms / 160) % 2) * 9 : 10;
-    if (voice_mouth && displayed_mouth_height != mouth_height) {
-        displayed_mouth_height = mouth_height;
-        lv_obj_set_height(voice_mouth, mouth_height);
-        lv_obj_set_y(voice_mouth, 310 + (10 - mouth_height) / 2);
-        lv_obj_set_style_radius(voice_mouth, mouth_height / 2, 0);
     }
     time_t timestamp = time(NULL);
     struct tm local;
@@ -2375,16 +2811,7 @@ int main(int argc, char **argv) {
     if (fonts_ready && show_music)
         open_music_page(NULL);
     if (fonts_ready && show_library)
-    {
-        music_visible = true;
-        set_active_navigation(1);
-        lv_obj_add_flag(conversation_page, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(music_page, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(connection_label, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(music_library_page, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(music_library_hint, "设备中的音乐 · 点击即可播放");
-        lv_label_set_text(music_now_label, "夜空中最亮的星");
-    }
+        open_music_library(NULL);
     if (fonts_ready && demo)
     {
         lv_label_set_text(connection_label,
@@ -2405,6 +2832,9 @@ int main(int argc, char **argv) {
         result = xr_display_dump(snapshot) == 0 ? 0 : 1;
         goto cleanup;
     }
+    if (!demo && pthread_create(&music_ma_status_thread, NULL,
+                                music_ma_status_worker, NULL) == 0)
+        music_ma_status_thread_started = true;
     fprintf(stderr, "[ui] ready: 1080x1920, Wayland touch, demo=%d\n", demo);
     result = 0;
     while (!interrupted)
@@ -2428,6 +2858,13 @@ int main(int argc, char **argv) {
         }
     }
 cleanup:
+    if (music_ma_status_thread_started) {
+        pthread_mutex_lock(&music_ma_cache_mutex);
+        music_ma_status_thread_stop = true;
+        pthread_mutex_unlock(&music_ma_cache_mutex);
+        pthread_join(music_ma_status_thread, NULL);
+        music_ma_status_thread_started = false;
+    }
     xr_beat_client_close(&beat_client);
     xr_ui_client_close();
     xr_display_close();

@@ -185,7 +185,9 @@ static int simple_http(const char *method, const char *path, const char *body,
         used += (size_t)n;
     }
     close(fd); raw[used] = '\0';
-    return strstr(raw, " 200 ") && strstr(raw, "\r\n\r\n") ? 0 : -1;
+    /* Keep an HTTP error body so response_from_http can surface the
+     * Music Assistant's actionable reason to the UI. */
+    return strstr(raw, "\r\n\r\n") ? 0 : -1;
 }
 
 static int copy_json_number(const char *json, const char *key, double *value)
@@ -235,12 +237,12 @@ static const char *json_object_end(const char *object)
     return NULL;
 }
 
-int xr_music_client_status(xr_music_status_t *status)
+static int music_status_from_path(const char *path, xr_music_status_t *status)
 {
     if (!status) return -1;
     memset(status, 0, sizeof(*status));
     char raw[8192];
-    if (simple_http("GET", "/api/music/status", NULL, raw, sizeof(raw)) < 0)
+    if (simple_http("GET", path, NULL, raw, sizeof(raw)) < 0)
         return -1;
     const char *json = strstr(raw, "\r\n\r\n");
     json = json ? strstr(json + 4, "\"queue\"") : NULL;
@@ -255,6 +257,12 @@ int xr_music_client_status(xr_music_status_t *status)
     int parsed = copy_json_number(json, "position_seconds", &number);
     if (parsed < 0) return -1;
     if (parsed == 0) { status->position_seconds = number; status->has_position = 1; }
+    parsed = copy_json_number(json, "position_updated_at", &number);
+    if (parsed < 0) return -1;
+    if (parsed == 0) {
+        status->position_updated_at = number;
+        status->has_position_updated_at = 1;
+    }
     parsed = copy_json_number(json, "duration_seconds", &number);
     if (parsed < 0) return -1;
     if (parsed == 0) { status->duration_seconds = number; status->has_duration = 1; }
@@ -267,14 +275,33 @@ int xr_music_client_status(xr_music_status_t *status)
     return 0;
 }
 
-int xr_music_client_library(xr_music_track_t *tracks, unsigned long capacity,
-                            unsigned long *count)
+int xr_music_client_status(xr_music_status_t *status)
+{
+    return music_status_from_path("/api/music/status", status);
+}
+
+int xr_music_client_ma_status(xr_music_status_t *status)
+{
+    return music_status_from_path("/api/ma/status", status);
+}
+
+static int music_library_from_path(const char *path, xr_music_track_t *tracks,
+                                   unsigned long capacity, unsigned long *count,
+                                   char *error, size_t error_capacity)
 {
     if (!tracks || !capacity || !count) return -1;
-    char raw[16384];
-    if (simple_http("GET", "/api/library", NULL, raw, sizeof(raw)) < 0) return -1;
+    if (error && error_capacity)
+        error[0] = '\0';
+    char raw[32768];
+    if (simple_http("GET", path, NULL, raw, sizeof(raw)) < 0) return -1;
     const char *json = strstr(raw, "\r\n\r\n");
-    json = json ? strstr(json + 4, "\"tracks\"") : NULL;
+    const char *body = json ? json + 4 : NULL;
+    if (body && (strstr(body, "\"ok\":false") || strstr(body, "\"ok\": false"))) {
+        if (error && error_capacity)
+            (void)copy_json_string(body, "error", error, error_capacity);
+        return -1;
+    }
+    json = body ? strstr(body, "\"tracks\"") : NULL;
     if (!json) return -1;
     json += strlen("\"tracks\"");
     while (*json == ' ' || *json == '\t' || *json == '\r' || *json == '\n') json++;
@@ -291,7 +318,7 @@ int xr_music_client_library(xr_music_track_t *tracks, unsigned long capacity,
         if (!end) return -1;
         if (*count == capacity) break;
         size_t size = (size_t)(end - object + 1);
-        char item[1024];
+        char item[3072];
         if (size >= sizeof(item)) return -1;
         memcpy(item, object, size); item[size] = '\0';
         xr_music_track_t *track = &tracks[(*count)++];
@@ -325,6 +352,80 @@ int xr_music_client_library(xr_music_track_t *tracks, unsigned long capacity,
         json = end + 1;
     }
     return 0;
+}
+
+int xr_music_client_library(xr_music_track_t *tracks, unsigned long capacity,
+                            unsigned long *count)
+{
+    return music_library_from_path("/api/library", tracks, capacity, count, NULL, 0);
+}
+
+int xr_music_client_ma_library(xr_music_track_t *tracks, unsigned long capacity,
+                               unsigned long *count, char *error,
+                               unsigned long error_capacity)
+{
+    return music_library_from_path("/api/ma/library?page=0&page_size=24",
+                                   tracks, capacity, count, error,
+                                   (size_t)error_capacity);
+}
+
+static int music_source_request(const char *path, const char *action, int value,
+                                char *response, unsigned long response_capacity)
+{
+    static const char *const allowed[] = {
+        "status", "pause", "resume", "stop", "next", "previous",
+        "volume_set", "volume_up", "volume_down"
+    };
+    if (!path || !action || !response || response_capacity == 0) return -1;
+    int valid = 0;
+    for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); ++i)
+        if (strcmp(action, allowed[i]) == 0) valid = 1;
+    if (!valid || (strcmp(action, "volume_set") == 0 && (value < 0 || value > 100)))
+        return -1;
+    char body[128];
+    int body_length = strcmp(action, "volume_set") == 0
+        ? snprintf(body, sizeof(body), "{\"action\":\"%s\",\"volume\":%d}", action, value)
+        : snprintf(body, sizeof(body), "{\"action\":\"%s\"}", action);
+    if (body_length < 0 || (size_t)body_length >= sizeof(body)) return -1;
+    char raw[2048];
+    if (simple_http("POST", path, body, raw, sizeof(raw)) < 0) return -1;
+    return response_from_http(raw, response, response_capacity);
+}
+
+int xr_music_client_ma_request(const char *action, int value, char *response,
+                               unsigned long response_capacity)
+{
+    return music_source_request("/api/ma/control", action, value,
+                                response, response_capacity);
+}
+
+int xr_music_client_ma_play(const char *uri, char *response,
+                            unsigned long response_capacity)
+{
+    if (!uri || !*uri || strlen(uri) > 512 || !response || response_capacity < 2)
+        return -1;
+    char body[1200];
+    size_t used = (size_t)snprintf(body, sizeof(body), "{\"uri\":\"");
+    for (const unsigned char *cursor = (const unsigned char *)uri; *cursor; ++cursor) {
+        if (*cursor == '"' || *cursor == '\\') {
+            if (used + 2 >= sizeof(body)) return -1;
+            body[used++] = '\\';
+            body[used++] = (char)*cursor;
+        } else if (*cursor < 0x20) {
+            return -1;
+        } else {
+            if (used + 1 >= sizeof(body)) return -1;
+            body[used++] = (char)*cursor;
+        }
+    }
+    if (used + 3 > sizeof(body)) return -1;
+    body[used++] = '"';
+    body[used++] = '}';
+    body[used] = '\0';
+    char raw[2048];
+    if (simple_http("POST", "/api/ma/play", body, raw, sizeof(raw)) < 0)
+        return -1;
+    return response_from_http(raw, response, response_capacity);
 }
 
 int xr_music_client_play(const char *title, char *response,

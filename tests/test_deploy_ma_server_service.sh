@@ -3,7 +3,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
-mkdir -p "$TMP/bin" "$TMP/remote/data/xiaorui" "$TMP/remote/etc/init.d"
+mkdir -p "$TMP/bin" "$TMP/remote/data/xiaorui" "$TMP/remote/userdata/xiaorui/docker-runtime" "$TMP/remote/etc/init.d"
 cat >"$TMP/bin/adb" <<'ADB'
 #!/bin/sh
 set -eu
@@ -24,6 +24,23 @@ case "$1" in
             "test -e '/etc/init.d/S99xiaorui-ma-server'") [ -e "$ADB_ROOT/etc/init.d/S99xiaorui-ma-server" ] ;;
             "grep -q 'Start MA after Docker and the local Snapserver' '/etc/init.d/S99xiaorui-ma-server'")
                 grep -q 'Start MA after Docker and the local Snapserver' "$ADB_ROOT/etc/init.d/S99xiaorui-ma-server" ;;
+            "test -e '/etc/init.d/S58dockerd'") [ -e "$ADB_ROOT/etc/init.d/S58dockerd" ] ;;
+            "grep -q 'Start Docker before MA' '/etc/init.d/S58dockerd'")
+                grep -q 'Start Docker before MA' "$ADB_ROOT/etc/init.d/S58dockerd" ;;
+            "mkdir -p '/userdata/xiaorui/docker-runtime/.install' /etc/init.d")
+                mkdir -p "$ADB_ROOT/userdata/xiaorui/docker-runtime/.install" "$ADB_ROOT/etc/init.d" ;;
+            "chmod 755 '/userdata/xiaorui/docker-runtime/.install/start-docker.sh.new' && mv '/userdata/xiaorui/docker-runtime/.install/start-docker.sh.new' '/userdata/xiaorui/docker-runtime/start-docker.sh'")
+                chmod 755 "$ADB_ROOT/userdata/xiaorui/docker-runtime/.install/start-docker.sh.new"
+                mv "$ADB_ROOT/userdata/xiaorui/docker-runtime/.install/start-docker.sh.new" "$ADB_ROOT/userdata/xiaorui/docker-runtime/start-docker.sh" ;;
+            "chmod 755 '/userdata/xiaorui/docker-runtime/.install/stop-docker.sh.new' && mv '/userdata/xiaorui/docker-runtime/.install/stop-docker.sh.new' '/userdata/xiaorui/docker-runtime/stop-docker.sh'")
+                chmod 755 "$ADB_ROOT/userdata/xiaorui/docker-runtime/.install/stop-docker.sh.new"
+                mv "$ADB_ROOT/userdata/xiaorui/docker-runtime/.install/stop-docker.sh.new" "$ADB_ROOT/userdata/xiaorui/docker-runtime/stop-docker.sh" ;;
+            "chmod 644 '/userdata/xiaorui/docker-runtime/.install/daemon.json.new' && mv '/userdata/xiaorui/docker-runtime/.install/daemon.json.new' '/userdata/xiaorui/docker-runtime/daemon.json'")
+                chmod 644 "$ADB_ROOT/userdata/xiaorui/docker-runtime/.install/daemon.json.new"
+                mv "$ADB_ROOT/userdata/xiaorui/docker-runtime/.install/daemon.json.new" "$ADB_ROOT/userdata/xiaorui/docker-runtime/daemon.json" ;;
+            "chmod 755 '/etc/init.d/.S58dockerd.new' && mv '/etc/init.d/.S58dockerd.new' '/etc/init.d/S58dockerd'")
+                chmod 755 "$ADB_ROOT/etc/init.d/.S58dockerd.new"
+                mv "$ADB_ROOT/etc/init.d/.S58dockerd.new" "$ADB_ROOT/etc/init.d/S58dockerd" ;;
             "chmod 755 '/data/xiaorui/.install/ma-server-service.sh.new' && mv '/data/xiaorui/.install/ma-server-service.sh.new' '/data/xiaorui/ma-server-service.sh'")
                 chmod 755 "$ADB_ROOT/data/xiaorui/.install/ma-server-service.sh.new"
                 mv "$ADB_ROOT/data/xiaorui/.install/ma-server-service.sh.new" "$ADB_ROOT/data/xiaorui/ma-server-service.sh" ;;
@@ -35,6 +52,9 @@ case "$1" in
                 mv "$ADB_ROOT/data/xiaorui/.install/ma-server.env.example.new" "$ADB_ROOT/data/xiaorui/ma-server.env" ;;
             "test -x '/data/xiaorui/ma-server-service.sh'") [ -x "$ADB_ROOT/data/xiaorui/ma-server-service.sh" ] ;;
             "test -x '/etc/init.d/S99xiaorui-ma-server'") [ -x "$ADB_ROOT/etc/init.d/S99xiaorui-ma-server" ] ;;
+            "test -x '/userdata/xiaorui/docker-runtime/start-docker.sh'") [ -x "$ADB_ROOT/userdata/xiaorui/docker-runtime/start-docker.sh" ] ;;
+            "test -x '/userdata/xiaorui/docker-runtime/stop-docker.sh'") [ -x "$ADB_ROOT/userdata/xiaorui/docker-runtime/stop-docker.sh" ] ;;
+            "test -x '/etc/init.d/S58dockerd'") [ -x "$ADB_ROOT/etc/init.d/S58dockerd" ] ;;
             "test -r '/data/xiaorui/ma-server.env'") [ -r "$ADB_ROOT/data/xiaorui/ma-server.env" ] ;;
             *) echo "unexpected adb shell: $CMD" >&2; exit 91 ;;
         esac
@@ -45,6 +65,10 @@ case "$1" in
             /data/xiaorui/.install/ma-server-service.sh.new) TARGET="$ADB_ROOT/data/xiaorui/.install/ma-server-service.sh.new" ;;
             /etc/init.d/.S99xiaorui-ma-server.new) TARGET="$ADB_ROOT/etc/init.d/.S99xiaorui-ma-server.new" ;;
             /data/xiaorui/.install/ma-server.env.example.new) TARGET="$ADB_ROOT/data/xiaorui/.install/ma-server.env.example.new" ;;
+            /userdata/xiaorui/docker-runtime/.install/start-docker.sh.new) TARGET="$ADB_ROOT/userdata/xiaorui/docker-runtime/.install/start-docker.sh.new" ;;
+            /userdata/xiaorui/docker-runtime/.install/stop-docker.sh.new) TARGET="$ADB_ROOT/userdata/xiaorui/docker-runtime/.install/stop-docker.sh.new" ;;
+            /userdata/xiaorui/docker-runtime/.install/daemon.json.new) TARGET="$ADB_ROOT/userdata/xiaorui/docker-runtime/.install/daemon.json.new" ;;
+            /etc/init.d/.S58dockerd.new) TARGET="$ADB_ROOT/etc/init.d/.S58dockerd.new" ;;
             *) echo "unexpected push target: $DST" >&2; exit 92 ;;
         esac
         cp "$SRC" "$TARGET" ;;
@@ -66,6 +90,10 @@ OUTPUT=$("$ROOT/tools/deploy-ma-server-service.sh" test-board 2>&1)
 printf '%s\n' "$OUTPUT" | grep -q 'staged without starting MA'
 [ -x "$ADB_ROOT/data/xiaorui/ma-server-service.sh" ] || { echo 'service script missing or not executable' >&2; exit 1; }
 [ -x "$ADB_ROOT/etc/init.d/S99xiaorui-ma-server" ] || { echo 'init hook missing or not executable' >&2; exit 1; }
+[ -x "$ADB_ROOT/etc/init.d/S58dockerd" ] || { echo 'Docker init hook missing or not executable' >&2; exit 1; }
+[ -x "$ADB_ROOT/userdata/xiaorui/docker-runtime/start-docker.sh" ] || { echo 'Docker startup script missing' >&2; exit 1; }
+[ -x "$ADB_ROOT/userdata/xiaorui/docker-runtime/stop-docker.sh" ] || { echo 'Docker shutdown script missing' >&2; exit 1; }
+[ -f "$ADB_ROOT/userdata/xiaorui/docker-runtime/daemon.json" ] || { echo 'Docker daemon config missing' >&2; exit 1; }
 [ "$(cat "$ADB_ROOT/data/xiaorui/ma-server.env")" = 'operator config' ] || { echo 'installer overwrote MA config' >&2; exit 1; }
 if grep -E 'docker (pull|start)|ma-server-service.sh (start|restart)' "$ADB_LOG"; then
     echo 'installer tried to start or pull MA' >&2
