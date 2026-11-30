@@ -63,9 +63,6 @@ static bool music_seek_completed;
 static bool music_seek_has_status;
 static int music_seek_result;
 static int music_seek_origin_slider_value;
-static bool music_seek_saved_controls[4];
-static bool music_seek_saved_library_navigation;
-static bool music_seek_saved_return_disabled;
 static char music_seek_response[XR_MUSIC_TEXT_CAP];
 static xr_music_status_t music_seek_status;
 static lv_obj_t *music_volume_label;
@@ -458,6 +455,35 @@ static void set_music_session_display(const char *response, bool service_online)
         set_music_controls(false, false);
 }
 
+static void set_music_transport_status(const xr_music_status_t *status) {
+    if (!status) return;
+    if (music_previous_button)
+        lv_obj_clear_state(music_previous_button, LV_STATE_DISABLED);
+    if (music_next_button) {
+        if (status->queue_size > 0 && status->queue_index + 1 < status->queue_size &&
+            (strcmp(status->state, "playing") == 0 ||
+             strcmp(status->state, "paused") == 0))
+            lv_obj_clear_state(music_next_button, LV_STATE_DISABLED);
+        else
+            lv_obj_add_state(music_next_button, LV_STATE_DISABLED);
+    }
+    if (music_play_caption) {
+        lv_label_set_text(music_play_caption,
+            strcmp(status->state, "paused") == 0 ? "继续" :
+            strcmp(status->state, "playing") == 0 ? "暂停" :
+            strcmp(status->state, "starting") == 0 ? "准备中…" :
+            strcmp(status->state, "completed") == 0 ? "已完成" :
+            strcmp(status->state, "error") == 0 ? "播放异常" : "暂无曲目");
+    }
+    if (music_toggle_button) {
+        if (strcmp(status->state, "completed") == 0 ||
+            strcmp(status->state, "error") == 0)
+            lv_obj_add_state(music_toggle_button, LV_STATE_DISABLED);
+        else if (status->title[0])
+            lv_obj_clear_state(music_toggle_button, LV_STATE_DISABLED);
+    }
+}
+
 static void format_music_time(double seconds, char *text, size_t capacity) {
     if (seconds < 0.0) seconds = 0.0;
     unsigned long whole = (unsigned long)seconds;
@@ -484,53 +510,21 @@ static bool music_seek_is_busy(void) {
     return busy;
 }
 
-static void music_seek_set_busy_controls(bool busy, bool restore_transport) {
-    lv_obj_t *controls[] = {music_previous_button, music_next_button,
-                            music_toggle_button, music_volume_slider};
-    if (busy) {
-        for (size_t index = 0; index < sizeof(controls) / sizeof(controls[0]); ++index) {
-            music_seek_saved_controls[index] = controls[index] &&
-                lv_obj_has_state(controls[index], LV_STATE_DISABLED);
-            if (controls[index]) lv_obj_add_state(controls[index], LV_STATE_DISABLED);
-        }
-        music_seek_saved_library_navigation = navigation_items[1] &&
-            lv_obj_has_state(navigation_items[1], LV_STATE_DISABLED);
-        if (navigation_items[1])
-            lv_obj_add_state(navigation_items[1], LV_STATE_DISABLED);
-        if (music_library_return_button) {
-            music_seek_saved_return_disabled =
-                lv_obj_has_state(music_library_return_button, LV_STATE_DISABLED);
-            lv_obj_add_state(music_library_return_button, LV_STATE_DISABLED);
-        }
-        return;
-    }
-    if (navigation_items[1]) {
-        if (music_seek_saved_library_navigation)
-            lv_obj_add_state(navigation_items[1], LV_STATE_DISABLED);
-        else
-            lv_obj_clear_state(navigation_items[1], LV_STATE_DISABLED);
-    }
-    if (music_library_return_button) {
-        if (music_seek_saved_return_disabled)
-            lv_obj_add_state(music_library_return_button, LV_STATE_DISABLED);
-        else
-            lv_obj_clear_state(music_library_return_button, LV_STATE_DISABLED);
-    }
-    if (music_volume_slider) {
-        if (music_seek_saved_controls[3])
-            lv_obj_add_state(music_volume_slider, LV_STATE_DISABLED);
-        else
-            lv_obj_clear_state(music_volume_slider, LV_STATE_DISABLED);
-    }
-    if (restore_transport) {
-        for (size_t index = 0; index < 3; ++index) {
-            if (!controls[index]) continue;
-            if (music_seek_saved_controls[index])
-                lv_obj_add_state(controls[index], LV_STATE_DISABLED);
-            else
-                lv_obj_clear_state(controls[index], LV_STATE_DISABLED);
-        }
-    }
+/* While the user is scrubbing (or a seek is still in flight), avoid the
+ * periodic status/visualizer updates that repaint unrelated music widgets.
+ * The drag preview remains local and the regular refresh resumes immediately
+ * after the seek completes. */
+static bool music_refresh_updates_allowed(void) {
+    return !music_seek_dragging && !music_seek_is_pending();
+}
+
+static void music_seek_set_busy_controls(bool busy) {
+    /* A seek only needs to lock the seek bar. Disabling the transport, volume,
+     * and navigation controls makes unrelated buttons flash/repaint on every
+     * seek, which looks like the entire player is refreshing. */
+    if (!music_progress_bar) return;
+    if (busy) lv_obj_add_state(music_progress_bar, LV_STATE_DISABLED);
+    else lv_obj_clear_state(music_progress_bar, LV_STATE_DISABLED);
 }
 
 static void set_music_timeline(const xr_music_status_t *status) {
@@ -606,27 +600,17 @@ static void apply_music_status_to_ui(const xr_music_status_t *status) {
     set_music_timeline(status);
     if (music_status_label && strcmp(status->state, "error") == 0 && status->error[0])
         lv_label_set_text(music_status_label, status->error);
-    if (music_previous_button)
-        lv_obj_clear_state(music_previous_button, LV_STATE_DISABLED);
-    if (music_next_button) {
-        if (status->queue_size > 0 && status->queue_index + 1 < status->queue_size &&
-            (strcmp(status->state, "playing") == 0 || strcmp(status->state, "paused") == 0))
-            lv_obj_clear_state(music_next_button, LV_STATE_DISABLED);
-        else
-            lv_obj_add_state(music_next_button, LV_STATE_DISABLED);
-    }
-    if (music_play_caption) {
-        lv_label_set_text(music_play_caption,
-            strcmp(status->state, "paused") == 0 ? "继续" :
-            strcmp(status->state, "playing") == 0 ? "暂停" :
-            strcmp(status->state, "starting") == 0 ? "准备中…" :
-            strcmp(status->state, "completed") == 0 ? "已完成" :
-            strcmp(status->state, "error") == 0 ? "播放异常" : "暂无曲目");
-        if (strcmp(status->state, "completed") == 0 || strcmp(status->state, "error") == 0)
-            lv_obj_add_state(music_toggle_button, LV_STATE_DISABLED);
-        else if (status->title[0])
-            lv_obj_clear_state(music_toggle_button, LV_STATE_DISABLED);
-    }
+    set_music_transport_status(status);
+}
+
+static bool music_seek_status_matches_current_track(
+        const xr_music_status_t *status) {
+    if (!status || !music_title_label || !music_home_state_label)
+        return false;
+    /* The backend may transiently report "starting" immediately after the
+     * seek replaces its stream. The unchanged track should still take the
+     * lightweight update path instead of repainting the full session card. */
+    return strcmp(lv_label_get_text(music_title_label), status->title) == 0;
 }
 
 static int refresh_music_status_from_service(void) {
@@ -638,7 +622,7 @@ static int refresh_music_status_from_service(void) {
     pthread_mutex_unlock(&music_seek_mutex);
     apply_music_status_to_ui(&status);
     if (resolving_seek) {
-        music_seek_set_busy_controls(false, false);
+        music_seek_set_busy_controls(false);
         if (music_status_label)
             lv_label_set_text(music_status_label, "播放状态已同步");
     }
@@ -1154,7 +1138,7 @@ static int music_seek_start_async(int target) {
         return -1;
     }
     (void)pthread_detach(worker);
-    music_seek_set_busy_controls(true, false);
+    music_seek_set_busy_controls(true);
     if (music_progress_bar)
         lv_obj_add_state(music_progress_bar, LV_STATE_DISABLED);
     if (music_status_label)
@@ -1180,9 +1164,18 @@ static void music_seek_apply_completion(void) {
 
     music_seek_dragging = false;
     if (has_status) {
-        apply_music_status_to_ui(&status);
+        /* A seek normally changes only the playhead. Re-applying the whole
+         * session card invalidates its title, subtitle, and transport controls
+         * on every seek, making the complete screen appear to refresh. */
+        if (music_seek_status_matches_current_track(&status)) {
+            set_music_timeline(&status);
+            set_music_transport_status(&status);
+            music_seek_set_busy_controls(false);
+        } else {
+            apply_music_status_to_ui(&status);
+            music_seek_set_busy_controls(false);
+        }
         set_music_library_connection(true);
-        music_seek_set_busy_controls(false, false);
         if (music_status_label)
             lv_label_set_text(music_status_label, result == 0 ? response :
                 "定位响应未确认，已按实际播放状态校准");
@@ -1904,15 +1897,17 @@ static void refresh_music(uint64_t now_ms) {
         else
             beat_state = XR_BEAT_FRAME_INACTIVE;
     }
-    if (beat_state == XR_BEAT_FRAME_READY) {
-        update_music_visualizer(last_beat_frame.bands,
-                                last_beat_frame.energy, true);
-        update_music_center(&last_beat_frame, true, now_ms);
-    } else {
-        update_music_visualizer(NULL, 0, false);
-        update_music_center(NULL, false, now_ms);
+    if (music_refresh_updates_allowed()) {
+        if (beat_state == XR_BEAT_FRAME_READY) {
+            update_music_visualizer(last_beat_frame.bands,
+                                    last_beat_frame.energy, true);
+            update_music_center(&last_beat_frame, true, now_ms);
+        } else {
+            update_music_visualizer(NULL, 0, false);
+            update_music_center(NULL, false, now_ms);
+        }
     }
-    if (!music_seek_is_pending() && now_ms - last_music_poll_ms >= 1800) {
+    if (music_refresh_updates_allowed() && now_ms - last_music_poll_ms >= 1800) {
         last_music_poll_ms = now_ms;
         if (refresh_music_status_from_service() == 0) {
             set_music_library_connection(true);

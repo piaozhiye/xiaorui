@@ -81,6 +81,54 @@ static uint64_t elapsed_ms(struct timespec start, struct timespec end) {
            (uint64_t)(end.tv_nsec - start.tv_nsec) / 1000000;
 }
 
+static void test_music_seek_suppresses_background_refresh(void) {
+    music_seek_dragging = false;
+    assert(music_refresh_updates_allowed());
+    music_seek_dragging = true;
+    assert(!music_refresh_updates_allowed());
+    music_seek_dragging = false;
+    music_seek_pending = true;
+    assert(!music_refresh_updates_allowed());
+    music_seek_pending = false;
+    assert(music_refresh_updates_allowed());
+}
+
+static void test_seek_status_reuses_same_track_display(void) {
+    xr_music_status_t status = {.state = "playing", .title = "晨光",
+        .artist = "小瑞", .album = "清晨", .position_seconds = 65.5,
+        .duration_seconds = 125.5, .has_position = 1, .has_duration = 1};
+    apply_music_status_to_ui(&status);
+    assert(music_seek_status_matches_current_track(&status));
+    snprintf(status.title, sizeof(status.title), "另一首歌");
+    assert(!music_seek_status_matches_current_track(&status));
+    snprintf(status.title, sizeof(status.title), "晨光");
+    snprintf(status.state, sizeof(status.state), "paused");
+    assert(music_seek_status_matches_current_track(&status));
+    set_music_transport_status(&status);
+    assert(!strcmp(lv_label_get_text(music_play_caption), "继续"));
+    snprintf(status.state, sizeof(status.state), "playing");
+    set_music_transport_status(&status);
+    assert(!strcmp(lv_label_get_text(music_play_caption), "暂停"));
+    apply_music_status_to_ui(&status);
+}
+
+static void test_seek_busy_state_only_changes_progress_control(void) {
+    set_music_controls(true, true);
+    lv_obj_clear_state(music_progress_bar, LV_STATE_DISABLED);
+    bool previous_disabled = lv_obj_has_state(music_previous_button, LV_STATE_DISABLED);
+    bool next_disabled = lv_obj_has_state(music_next_button, LV_STATE_DISABLED);
+    bool toggle_disabled = lv_obj_has_state(music_toggle_button, LV_STATE_DISABLED);
+    bool volume_disabled = lv_obj_has_state(music_volume_slider, LV_STATE_DISABLED);
+    music_seek_set_busy_controls(true);
+    assert(lv_obj_has_state(music_progress_bar, LV_STATE_DISABLED));
+    assert(lv_obj_has_state(music_previous_button, LV_STATE_DISABLED) == previous_disabled);
+    assert(lv_obj_has_state(music_next_button, LV_STATE_DISABLED) == next_disabled);
+    assert(lv_obj_has_state(music_toggle_button, LV_STATE_DISABLED) == toggle_disabled);
+    assert(lv_obj_has_state(music_volume_slider, LV_STATE_DISABLED) == volume_disabled);
+    music_seek_set_busy_controls(false);
+    assert(!lv_obj_has_state(music_progress_bar, LV_STATE_DISABLED));
+}
+
 static void test_music_seek_event_is_nonblocking(void) {
     delayed_seek_listener = socket(AF_INET, SOCK_STREAM, 0);
     assert(delayed_seek_listener >= 0);
@@ -108,11 +156,12 @@ static void test_music_seek_event_is_nonblocking(void) {
     assert(elapsed_ms(start, end) < 150);
     assert(music_seek_is_pending());
     assert(lv_obj_has_state(music_progress_bar, LV_STATE_DISABLED));
-    assert(lv_obj_has_state(music_previous_button, LV_STATE_DISABLED));
-    assert(lv_obj_has_state(music_next_button, LV_STATE_DISABLED));
-    assert(lv_obj_has_state(music_toggle_button, LV_STATE_DISABLED));
-    assert(lv_obj_has_state(music_library_return_button, LV_STATE_DISABLED));
-    assert(lv_obj_has_state(navigation_items[1], LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(music_previous_button, LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(music_next_button, LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(music_toggle_button, LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(music_volume_slider, LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(music_library_return_button, LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(navigation_items[1], LV_STATE_DISABLED));
     assert(strstr(lv_label_get_text(music_status_label), "定位") != NULL);
     lv_event_send(music_progress_bar, LV_EVENT_RELEASED, NULL);
     assert(music_seek_is_pending());
@@ -167,7 +216,7 @@ static void test_music_seek_event_is_nonblocking(void) {
     assert(strstr(lv_label_get_text(music_status_label), "确认") != NULL);
     /* Clear the unresolved state here to isolate the following timeout case. */
     music_seek_uncertain = false;
-    music_seek_set_busy_controls(false, false);
+    music_seek_set_busy_controls(false);
     lv_obj_clear_state(music_progress_bar, LV_STATE_DISABLED);
     close(delayed_seek_listener);
 
@@ -347,6 +396,9 @@ static void test_native_music_page(void) {
     assert(!strcmp(lv_label_get_text(music_duration_label), "2:05"));
     assert(lv_slider_get_value(music_progress_bar) == 522);
     assert(!lv_obj_has_state(music_progress_bar, LV_STATE_DISABLED));
+    test_music_seek_suppresses_background_refresh();
+    test_seek_status_reuses_same_track_display();
+    test_seek_busy_state_only_changes_progress_control();
     test_music_seek_event_is_nonblocking();
     xr_music_status_t completed = {.state = "completed", .title = "晨光",
         .position_seconds = 125.5, .duration_seconds = 125.5,
