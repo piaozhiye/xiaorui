@@ -99,8 +99,8 @@ def test_voice_error_state_replaces_ready_when_voice_never_becomes_ready():
 
 def test_touchscreen_exposes_independent_music_and_voice_volume_controls():
     source = (ROOT / "ui/main.c").read_text(encoding="utf-8")
-    assert '"本机总音量（音乐 + 语音）"' in source
-    assert '"小瑞语音 / TTS"' in source
+    assert '"音乐音量"' in source
+    assert '"小瑞语音音量"' in source
     assert "XR_UI_TTS_GAIN" in source
     assert "xr_ui_client_tts_gain()" in source
 
@@ -117,10 +117,10 @@ def test_state_chip_measures_with_the_font_it_renders():
     source = (ROOT / "ui/main.c").read_text(encoding="utf-8")
     chip = source[source.index("static void layout_state_chip"):]
     chip = chip[:chip.index("}")]
-    assert "title_font.font" in chip
+    assert "body_font.font" in chip
     label_line = source[source.index('state_label = label(state_chip,'):]
     label_line = label_line[:label_line.index(";")]
-    assert "title_font.font" in label_line
+    assert "body_font.font" in label_line
 
 
 def test_ui_service_start_is_idempotent_and_manual_exit_stays_exited(tmp_path):

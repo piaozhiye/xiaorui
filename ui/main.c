@@ -1858,7 +1858,7 @@ static void exit_ui(lv_event_t *event) {
 static void layout_state_chip(const char *text, uint32_t color) {
     if (!state_chip) return;
     lv_point_t size;
-    lv_txt_get_size(&size, text, title_font.font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_txt_get_size(&size, text, body_font.font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     int width = 48 + size.x + 24;
     lv_obj_t *parent = lv_obj_get_parent(state_chip);
     int parent_width = parent == home_soundscape_card ? 1000 : XR_UI_WIDTH;
