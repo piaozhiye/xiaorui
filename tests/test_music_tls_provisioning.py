@@ -11,7 +11,7 @@ def test_local_pairing_provisioner_generates_valid_ca_and_board_certificate(tmp_
     output_dir = tmp_path / "output"
     subprocess.run([
         str(SCRIPT), "--generate-only", "--hostname", "xiaorui-music.test",
-        "--ip", "192.0.2.40", "--ca-dir", str(ca_dir), "--output-dir", str(output_dir),
+        "--ca-dir", str(ca_dir), "--output-dir", str(output_dir),
     ], check=True, capture_output=True, text=True)
 
     root_ca = output_dir / "xiaorui-music-root-ca.crt"
@@ -23,8 +23,13 @@ def test_local_pairing_provisioner_generates_valid_ca_and_board_certificate(tmp_
     assert subprocess.run([
         "openssl", "verify", "-CAfile", str(root_ca), str(leaf_cert),
     ], check=False, capture_output=True, text=True).returncode == 0
-    for name in ("xiaorui-music.test", "192.0.2.40"):
-        subprocess.run([
-            "openssl", "x509", "-in", str(leaf_cert), "-noout",
-            "-checkhost" if not name[0].isdigit() else "-checkip", name,
-        ], check=True, capture_output=True, text=True)
+    subprocess.run([
+        "openssl", "x509", "-in", str(leaf_cert), "-noout",
+        "-checkhost", "xiaorui-music.test",
+    ], check=True, capture_output=True, text=True)
+    ip_check = subprocess.run([
+        "openssl", "x509", "-in", str(leaf_cert), "-noout",
+        "-checkip", "192.0.2.40",
+    ], check=False, capture_output=True, text=True)
+    assert "does NOT match certificate" in ip_check.stdout, \
+        "board certificate must not bind to a DHCP address"

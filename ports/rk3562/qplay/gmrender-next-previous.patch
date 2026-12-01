@@ -1,0 +1,167 @@
+diff --git a/src/upnp_device.c b/src/upnp_device.c
+index a12abb8..31fdd75 100644
+--- a/src/upnp_device.c
++++ b/src/upnp_device.c
+@@ -122 +122 @@ void upnp_set_error(struct action_event *event, int error_code,
+-	UpnpActionRequest_set_ErrCode(event->request, UPNP_SOAP_E_ACTION_FAILED);
++	UpnpActionRequest_set_ErrCode(event->request, error_code);
+diff --git a/src/upnp_transport.c b/src/upnp_transport.c
+index 558ff5e..100b7ae 100644
+--- a/src/upnp_transport.c
++++ b/src/upnp_transport.c
+@@ -72,0 +73,2 @@ enum {
++	TRANSPORT_CMD_NEXT,
++	TRANSPORT_CMD_PREVIOUS,
+@@ -75,2 +76,0 @@ enum {
+-	//TRANSPORT_CMD_NEXT,
+-	//TRANSPORT_CMD_PREVIOUS,
+@@ -354,8 +354,8 @@ static struct argument arguments_seek[] = {
+-//static struct argument arguments_next[] = {
+-//        { "InstanceID", PARAM_DIR_IN, TRANSPORT_VAR_AAT_INSTANCE_ID },
+-//	{ NULL }
+-//};
+-//static struct argument arguments_previous[] = {
+-//        { "InstanceID", PARAM_DIR_IN, TRANSPORT_VAR_AAT_INSTANCE_ID },
+-//	{ NULL }
+-//};
++static struct argument arguments_next[] = {
++        { "InstanceID", PARAM_DIR_IN, TRANSPORT_VAR_AAT_INSTANCE_ID },
++	{ NULL }
++};
++static struct argument arguments_previous[] = {
++        { "InstanceID", PARAM_DIR_IN, TRANSPORT_VAR_AAT_INSTANCE_ID },
++	{ NULL }
++};
+@@ -392,0 +393,2 @@ static struct argument *argument_list[] = {
++	[TRANSPORT_CMD_NEXT] = arguments_next,
++	[TRANSPORT_CMD_PREVIOUS] = arguments_previous,
+@@ -395,2 +396,0 @@ static struct argument *argument_list[] = {
+-	//[TRANSPORT_CMD_NEXT] =                      arguments_next,
+-	//[TRANSPORT_CMD_PREVIOUS] =                  arguments_previous,
+@@ -405,0 +406,3 @@ static variable_container_t *state_variables_ = NULL;
++static char *previous_uri_ = NULL;
++static char *previous_meta_ = NULL;
++static void inform_play_transition_from_output(enum PlayFeedback fb);
+@@ -564,0 +568,4 @@ static int set_avtransport_uri(struct action_event *event)
++	free(previous_uri_);
++	free(previous_meta_);
++	previous_uri_ = strdup(get_var(TRANSPORT_VAR_AV_URI));
++	previous_meta_ = strdup(get_var(TRANSPORT_VAR_AV_URI_META));
+@@ -613,0 +621,111 @@ static int set_next_avtransport_uri(struct action_event *event)
++static int next(struct action_event *event)
++{
++	if (!has_instance_id(event))
++		return -1;
++	service_lock();
++	const char *uri = get_var(TRANSPORT_VAR_NEXT_AV_URI);
++	const char *meta = get_var(TRANSPORT_VAR_NEXT_AV_URI_META);
++	if (uri == NULL || uri[0] == '\0') {
++		upnp_set_error(event, UPNP_TRANSPORT_E_NO_CONTENTS,
++			       "No next track is queued");
++		service_unlock();
++		return -1;
++	}
++	char *next_uri = strdup(uri);
++	char *next_meta = strdup(meta != NULL ? meta : "");
++	if (next_uri == NULL || next_meta == NULL) {
++		free(next_uri);
++		free(next_meta);
++		upnp_set_error(event, UPNP_TRANSPORT_E_CONTENT_BUSY,
++			       "Cannot load next track");
++		service_unlock();
++		return -1;
++	}
++	free(previous_uri_);
++	free(previous_meta_);
++	previous_uri_ = strdup(get_var(TRANSPORT_VAR_AV_URI));
++	previous_meta_ = strdup(get_var(TRANSPORT_VAR_AV_URI_META));
++	if (previous_uri_ == NULL || previous_meta_ == NULL) {
++		free(previous_uri_);
++		free(previous_meta_);
++		previous_uri_ = previous_meta_ = NULL;
++		upnp_set_error(event, UPNP_TRANSPORT_E_CONTENT_BUSY,
++			       "Cannot save current track");
++		service_unlock();
++		return -1;
++	}
++	int needs_meta = replace_transport_uri_and_meta(next_uri, next_meta);
++	replace_current_uri_and_meta(next_uri, next_meta);
++	replace_var(TRANSPORT_VAR_NEXT_AV_URI, "");
++	replace_var(TRANSPORT_VAR_NEXT_AV_URI_META, "");
++	output_set_next_uri("");
++	int was_playing = transport_state_ == TRANSPORT_PLAYING;
++	if (!was_playing)
++		output_stop();
++	output_set_uri(next_uri, needs_meta ? update_meta_from_stream : NULL);
++	if (!was_playing && output_play(&inform_play_transition_from_output) != 0) {
++		free(next_uri);
++		free(next_meta);
++		upnp_set_error(event, UPNP_TRANSPORT_E_PLAY_FORMAT_NS,
++			       "Could not start next track");
++		service_unlock();
++		return -1;
++	}
++	change_transport_state(TRANSPORT_PLAYING);
++	free(next_uri);
++	free(next_meta);
++	service_unlock();
++	return 0;
++}
++
++static int previous(struct action_event *event)
++{
++	if (!has_instance_id(event))
++		return -1;
++	service_lock();
++	if (previous_uri_ == NULL || previous_uri_[0] == '\0') {
++		upnp_set_error(event, UPNP_TRANSPORT_E_NO_CONTENTS,
++			       "No previous track is available");
++		service_unlock();
++		return -1;
++	}
++	char *uri = strdup(previous_uri_);
++	char *meta = strdup(previous_meta_ != NULL ? previous_meta_ : "");
++	char *new_previous_uri = strdup(get_var(TRANSPORT_VAR_AV_URI));
++	char *new_previous_meta = strdup(get_var(TRANSPORT_VAR_AV_URI_META));
++	if (uri == NULL || meta == NULL || new_previous_uri == NULL ||
++	    new_previous_meta == NULL) {
++		free(uri);
++		free(meta);
++		free(new_previous_uri);
++		free(new_previous_meta);
++		upnp_set_error(event, UPNP_TRANSPORT_E_CONTENT_BUSY,
++			       "Cannot update track history");
++		service_unlock();
++		return -1;
++	}
++	free(previous_uri_);
++	free(previous_meta_);
++	previous_uri_ = new_previous_uri;
++	previous_meta_ = new_previous_meta;
++	int needs_meta = replace_transport_uri_and_meta(uri, meta);
++	replace_current_uri_and_meta(uri, meta);
++	int was_playing = transport_state_ == TRANSPORT_PLAYING;
++	if (!was_playing)
++		output_stop();
++	output_set_uri(uri, needs_meta ? update_meta_from_stream : NULL);
++	if (!was_playing && output_play(&inform_play_transition_from_output) != 0) {
++		free(uri);
++		free(meta);
++		upnp_set_error(event, UPNP_TRANSPORT_E_PLAY_FORMAT_NS,
++			       "Could not start previous track");
++		service_unlock();
++		return -1;
++	}
++	change_transport_state(TRANSPORT_PLAYING);
++	free(uri);
++	free(meta);
++	service_unlock();
++	return 0;
++}
++
+@@ -906,0 +1025,2 @@ static struct action transport_actions[] = {
++	[TRANSPORT_CMD_NEXT] =                      {"Next", next},
++	[TRANSPORT_CMD_PREVIOUS] =                  {"Previous", previous},
+@@ -909,2 +1028,0 @@ static struct action transport_actions[] = {
+-	//[TRANSPORT_CMD_NEXT] =                      {"Next", next},
+-	//[TRANSPORT_CMD_PREVIOUS] =                  {"Previous", previous},

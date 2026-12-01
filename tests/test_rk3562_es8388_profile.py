@@ -1111,6 +1111,8 @@ def test_asound_conf_is_es8388_only():
     assert "pcm.xr_mic_16k" in conf and "pcm.xr_spk" in conf
     assert "rkaudio_vqe" not in conf
     assert "dsnoop" not in conf
+    beat = conf.split("pcm.xr_spk_beat", 1)[1]
+    assert "rate 48000" in beat and "channels 2" in beat and "format S16_LE" in beat
 
 
 def test_asound_conf_mic_slave_uses_native_capture_rate():

@@ -3,6 +3,7 @@
 import hashlib
 import fcntl
 import json
+import math
 import os
 import pathlib
 import re
@@ -119,7 +120,9 @@ class MusicLibrary:
                 metadata = self._metadata(resolved, track_id, info)
                 tracks.append({"id": track_id, "title": metadata.get("title") or pathlib.PurePosixPath(rel).name,
                                "relative_path": rel, "size_bytes": info.st_size,
-                               "duration_seconds": self._duration(resolved),
+                               "duration_seconds": (metadata.get("duration_seconds")
+                                                    if metadata.get("duration_seconds") is not None
+                                                    else self._duration(resolved)),
                                "artist": metadata.get("artist", ""),
                                "album": metadata.get("album", ""),
                                "folder": pathlib.PurePosixPath(rel).parent.as_posix(),
@@ -144,7 +147,9 @@ class MusicLibrary:
                     metadata = self._metadata(resolved, track_id, info)
                     tracks.append({"id": track_id, "title": metadata.get("title") or pathlib.PurePosixPath(rel).name,
                                    "relative_path": rel, "size_bytes": info.st_size,
-                                   "duration_seconds": self._duration(resolved),
+                                   "duration_seconds": (metadata.get("duration_seconds")
+                                                        if metadata.get("duration_seconds") is not None
+                                                        else self._duration(resolved)),
                                    "artist": metadata.get("artist", ""),
                                    "album": metadata.get("album", ""),
                                    "folder": pathlib.PurePosixPath(rel).parent.as_posix(),
@@ -158,16 +163,23 @@ class MusicLibrary:
         cached = self._metadata_cache.get(key)
         if cached is not None:
             return cached
-        value = {"title": "", "artist": "", "album": ""}
+        value = {"title": "", "artist": "", "album": "", "duration_seconds": None}
         if self.ffprobe:
             try:
                 proc = subprocess.run(
                     [self.ffprobe, "-v", "error", "-show_entries",
-                     "format_tags=title,artist,album,album_artist:stream_tags=title,artist,album",
+                     "format=duration:format_tags=title,artist,album,album_artist:stream_tags=title,artist,album",
                      "-of", "json", str(path)], capture_output=True, text=True,
                     timeout=5, check=False)
                 if proc.returncode == 0:
                     data = json.loads(proc.stdout or "{}")
+                    raw_duration = data.get("format", {}).get("duration")
+                    try:
+                        duration = float(raw_duration)
+                        if 0 < duration < 7 * 24 * 60 * 60:
+                            value["duration_seconds"] = round(duration, 1)
+                    except (TypeError, ValueError):
+                        pass
                     tags = {}
                     tags.update(data.get("format", {}).get("tags", {}) or {})
                     for stream in data.get("streams", []) or []:
@@ -389,8 +401,16 @@ class MusicLibrary:
             self._processes[track_id] = process
             return source
 
-    def start(self, track_id, source=None):
+    def start(self, track_id, source=None, position_seconds=0.0):
         track, audio_path = self.get_track(track_id)
+        if (not isinstance(position_seconds, (int, float))
+                or isinstance(position_seconds, bool)
+                or not math.isfinite(position_seconds) or position_seconds < 0):
+            raise MusicLibraryError("播放位置无效")
+        if position_seconds > 0:
+            duration = self.duration(track_id)
+            if duration is not None and position_seconds >= duration:
+                raise MusicLibraryError("播放位置超过曲目时长")
         with self._lock:
             previous = self._processes.get(track_id)
             if previous is not None and previous.poll() is None:
@@ -419,7 +439,10 @@ class MusicLibrary:
             log_path = self.fifo_root / f"{fifo.stem}.ffmpeg.log"
             log = open(log_path, "ab", buffering=0)
             command = [self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "warning",
-                       "-re", "-i", str(audio_path), "-vn", "-acodec", "pcm_s16le",
+                       "-re"]
+            if position_seconds > 0:
+                command += ["-ss", f"{position_seconds:.3f}"]
+            command += ["-i", str(audio_path), "-vn", "-acodec", "pcm_s16le",
                        "-ar", "48000", "-ac", "2",
                        "-f", "s16le", "-y", str(fifo)]
             try:
@@ -431,7 +454,7 @@ class MusicLibrary:
                 raise MusicLibraryError(f"无法启动 ffmpeg: {exc}") from exc
             log.close()
             self._processes[track_id] = process
-            self._position_base[track_id] = 0.0
+            self._position_base[track_id] = float(position_seconds)
             self._position_started[track_id] = self._monotonic()
             return track
 
@@ -722,13 +745,23 @@ class MusicLibrary:
             except (FileNotFoundError, ProcessLookupError, PermissionError, OSError, ValueError):
                 continue
 
-    @staticmethod
-    def _duration(path):
-        if path.suffix.casefold() != ".wav":
-            return None
+    def _duration(self, path):
+        if path.suffix.casefold() == ".wav":
+            try:
+                with wave.open(str(path), "rb") as wav:
+                    rate = wav.getframerate()
+                    return round(wav.getnframes() / rate, 1) if rate else None
+            except (OSError, wave.Error):
+                return None
         try:
-            with wave.open(str(path), "rb") as wav:
-                rate = wav.getframerate()
-                return round(wav.getnframes() / rate, 1) if rate else None
-        except (OSError, wave.Error):
+            info = path.stat()
+        except OSError:
             return None
+        key = (str(path), info.st_mtime_ns, info.st_size)
+        with self._lock:
+            if key in self._duration_cache:
+                return self._duration_cache[key]
+        value = self._probe_duration(path)
+        with self._lock:
+            self._duration_cache[key] = value
+        return value

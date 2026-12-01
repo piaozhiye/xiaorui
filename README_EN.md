@@ -1,6 +1,24 @@
-# xiaorui — Chinese Voice Assistant on RK3576 (Cloud + Fully-Offline Dual Mode)
+# xiaorui — Voice Assistant and Multi-Room Music Playback
 
 [中文](README.md) | English
+
+## Current music path: RK3562 4GB + Buildroot + Docker MA + Snapcast
+
+The main music path runs Music Assistant Server (MA) on the RK3562 4GB Buildroot board. MA manages providers, library and queue; Snapcast distributes one synchronized stream to multiple Xiaorui devices; RockASR, Qwen and RockTTS provide voice control and feedback. Docker Engine runs natively on aarch64, with container data stored under `/userdata`.
+
+- [RK3562 Docker and Music Assistant deployment, kernel config and measured resources](ports/rk3562/DOCKER-MA.md)
+- [RK3562 reproduction guide](ports/rk3562/REPRODUCE.md) · [deployment](ports/rk3562/DEPLOYMENT.md)
+
+### Phone setup
+
+The touchscreen Settings page has two separate QR codes:
+
+1. **Music Assistant** opens the on-board MA web UI for administrator login, provider setup, library browsing and queue management.
+2. **Phone connection and control** opens the Xiaorui mobile controller for pairing and device playback control. It does not configure MA providers.
+
+The phone and board must be reachable on the local network. Both QR codes use the board's current network address. Rescan after moving the board to another network; do not assume a fixed lab IP.
+
+The detailed voice-assistant architecture below primarily documents the RK3576 profile. The RK3562 4GB MA deployment and the 2GB PDM/VQE porting notes are separate hardware profiles; their memory results are not interchangeable.
 
 xiaorui is a Chinese voice assistant running on an RK3576 board: a **single-process C
 frontend** handles wake word / utterance segmentation / recognition / playback, while
@@ -18,7 +36,7 @@ The full stack auto-starts on boot (/etc/init.d/S99xrvoice → start-all.sh). Wa
     "He said Xiaodu Xiaodu"               ← negative example: cold state stays silent
 ```
 
-## Feature Overview (all verified by on-device acoustic acceptance)
+## RK3576 voice profile (on-device verification notes)
 
 | Feature | Notes |
 | --- | --- |
@@ -27,8 +45,8 @@ The full stack auto-starts on boot (/etc/init.d/S99xrvoice → start-all.sh). Wa
 | Barge-in | Speak during answer / music / radio playback to interrupt; three-way control-thread coverage |
 | Dialogue | Dual-gateway hybrid routing: cloud qwen-flash + cloud ASR ⇄ local RKLLM Qwen2.5-1.5B, per-turn automatic switching |
 | Noise immunity | Server-judged noise → silent turn close; the frontend ends silent turns **without granting a free follow-up window**; single-filler-token gate; short-text gate keeps <4-char noise out of the LLM |
-| Online music / radio | MCP streaming music + SomaFM radio; voice control for volume / next / station / stop during playback; questions during playback **auto-yield the music and resume after the answer**, pure wake is ignored without interrupting |
-| Music player on RK3562 | Same three-tier content source (local offline library → online direct-link radio → MCP point-song) with a **rule-based intent** instead of LLM function call (the 0.5B model does not call tools reliably); first packet 0.06–0.09 s for the local library. Deployment: `ports/rk3562/deploy-music.sh` and `ports/rk3562/deploy-snapcast-service.sh` |
+| Online music / radio (RK3576 profile) | MCP streaming music + SomaFM radio; voice control for volume / next / station / stop during playback; questions during playback **auto-yield the music and resume after the answer**, pure wake is ignored without interrupting |
+| RK3562 4GB music path | Buildroot + Docker MA with QQ Music / NetEase Cloud Music providers, Snapcast multi-room playback and Xiaorui voice control. See [the deployment and resource guide](ports/rk3562/DOCKER-MA.md) |
 | Timers / alarms | Chinese clock-style expressions + cloud-ASR variants; announce channel proactively speaks due reminders; sqlite globalized across reconnects |
 | Clock / repeat | Fully offline, colloquial UTC+8 phrasing, instant answer |
 | Local voiceprint | campplus 192-d: enrollment / "who am I" / LLM personalization injection |
@@ -39,6 +57,7 @@ The full stack auto-starts on boot (/etc/init.d/S99xrvoice → start-all.sh). Wa
 
 | Platform | Mode | NPU | Status |
 |---|---|---|---|
+| RK3562 4GB | Buildroot + Docker MA + Snapcast multi-room music and voice control | NPU for voice inference; MA uses CPU | Deployed and board-tested for voice controls; see [kernel config and measured resources](ports/rk3562/DOCKER-MA.md) |
 | RK3576 | Dual-mode (cloud + fully on-device) | yes (ASR refine + local LLM) | **verified** (primary target of this repo) |
 | RK3308 | Cloud audio | no | cloud-only end-to-end **passed on-device** (2026-10-21 board test, gateway hosted off-board) |
 

@@ -31,7 +31,13 @@ weston 16 判 `transform=90` 为 Invalid，且不会交换逻辑几何。
 
 ## 功能边界
 
-- 表情、时间、对话字幕卡片、对话/设置页、触摸导航。
+- 语音首页展示声场状态、麦克风电平、常用语音示例、最近问答与当前播放摘要；对话和设置页继续使用同一套 LVGL 导航。
+- “音乐”入口打开板载 LVGL 原生播放页，提供当前播放状态、上一首、暂停/继续、下一首
+  和播放组音量控制。页面可选读取 Beat ALSA 插件共享内存，以真实播放频段驱动画面；
+  “曲库”页展示本机曲目、艺人、专辑、时长与文件信息，手机/电脑网页用于上传和管理曲库。
+- 设置页分别显示“小瑞手机控制”配对码和“Music Assistant”网页码。MA 网页码按板端
+  当前默认路由的 IPv4 地址生成 `http://<地址>:8095/`，手机需接入同一局域网；地址变化后会自动刷新。
+  MA 网页仍使用 MA 自身的登录状态，二维码不包含访问令牌。
 - `--demo` 明确标为预览，所有语音控制禁用，不冒充真实状态。
 - 正常模式等待本机语音 IPC；未连接或超过 2.5 秒无状态回包，停止/音量控件禁用。
 - 前端启用 `XR_UI_SOCKET=/run/xiaorui/frontend.sock` 后，显示真实会话状态、
@@ -94,10 +100,33 @@ UI 部署命令：
 ```bash
 adb -s SERIAL shell 'mkdir -p /data/xiaorui-ui/lib'
 adb -s SERIAL push ui/build/aarch64/xiaorui_ui /data/xiaorui-ui/
+adb -s SERIAL push ui/build/aarch64/music-cover.bmp /data/xiaorui-ui/
 adb -s SERIAL push ui/build/aarch64/lib/liblvgl.so /data/xiaorui-ui/lib/
 adb -s SERIAL push ui/run.sh /data/xiaorui-ui/
 adb -s SERIAL shell 'sh /data/xiaorui-ui/run.sh'
 ```
+
+## 音乐曲库与播放来源
+
+触摸屏曲库提供“本地音乐”和“Music Assistant”两个来源，不启动 MA 浏览器。两者的列表、
+队列和播放状态分开管理：本地音乐从设备曲库读取，使用小瑞本地队列和 Snapcast 多房间输出；
+MA 来源从其在线曲库读取曲目，点选后由 Music Assistant 的 Snapcast 播放器和 MA 队列接管，
+播放页的暂停、继续、切歌和音量也会发给 MA。MA 来源的进度只显示播放时间，不开放 seek，
+避免把本地文件流的 seek 操作误发到在线队列。
+
+触摸屏适合快速选歌和基本控制。当前 MA 曲库首屏展示最多 24 首；QQ 音乐、网易云等提供方配置、
+大曲库搜索与播放列表管理使用手机或电脑上的 MA 页面；在板端设置页扫描专用 MA 网页码即可打开。
+它与打开 `:8765` 小瑞手机控制页的配对码用途不同。没有歌曲内嵌封面时，播放器页与曲库卡片
+统一使用随 UI 部署的山景图作为默认封面。播放控制页提供上一首、暂停/继续、下一首和音量；
+语音界面与音乐页共用同一套 LVGL 外壳和底部导航。RK3562 ES8388 板已接入预编译的
+Beat ALSA 插件：`xr_spk_beat` 在分析前将 24 kHz 单声道输入转换为硬件要求的
+48 kHz 双声道 S16_LE；音乐播放页通过共享内存读取频谱并驱动画面。若 ALSA 插件在
+PCM 重开时替换共享内存对象，UI 客户端会重新映射，避免继续读旧快照。
+
+通用部署模板仍默认 `XR_SPK=xr_spk`，以兼容未安装 Beat 插件的板子。仅在预编译插件已
+安装到 `/usr/lib/alsa-lib/libasound_module_pcm_beat.so`，且 `/etc/asound.conf` 包含
+`xr_spk_beat` 定义后，才将 `/data/xiaorui/xiaorui.env` 设为 `XR_SPK=xr_spk_beat`。
+该板已验证最终硬件参数为 48 kHz、双声道、S16_LE；TTS 与音乐共用同一输出链路。
 
 ## 开机自启与退出
 

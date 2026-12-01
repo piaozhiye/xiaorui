@@ -1,0 +1,11 @@
+{
+  "data-root": "/userdata/docker",
+  "exec-opts": ["native.cgroupdriver=cgroupfs"],
+  "storage-driver": "overlay2",
+  "bridge": "none",
+  "iptables": false,
+  "ip-forward": false,
+  "userland-proxy": false,
+  "log-driver": "local",
+  "log-opts": {"max-size": "10m", "max-file": "3"}
+}

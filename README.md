@@ -1,9 +1,24 @@
-# xiaorui — 小瑞语音助手（RK3576 云端与离线双模）
+# xiaorui — 小瑞语音助手与多设备音乐播放
 
 中文 | [English](README_EN.md)
 
-**RK3562 EVB2 移植**：从空白环境准备资源见 [复现指南](ports/rk3562/REPRODUCE.md)，
-上板顺序见 [部署说明](ports/rk3562/DEPLOYMENT.md)。下面的 RK3576 双网关说明不直接适用于 RK3562。
+## 当前音乐产品路径：RK3562 4GB + Buildroot + Docker MA + Snapcast
+
+项目的音乐主线是把 Music Assistant Server（MA）运行在 RK3562 4GB 板上：MA 管理曲库、QQ 音乐/网易云音乐 Provider 和播放队列；Snapcast 将同一音流同步分发到多个小瑞设备；RockASR、Qwen 和 RockTTS 负责语音控制与反馈。Docker 使用板端原生 aarch64 运行时，数据保存在 `/userdata`。
+
+- [RK3562 Docker + Music Assistant 部署与内核配置](ports/rk3562/DOCKER-MA.md)：Buildroot kernel config fragment、Docker daemon、开机顺序、扫码入口和 4GB 资源实测。
+- [RK3562 复现指南](ports/rk3562/REPRODUCE.md) · [部署说明](ports/rk3562/DEPLOYMENT.md)
+
+### 手机怎么打开
+
+触摸屏“设置”页有两个独立二维码：
+
+1. **Music Assistant**：打开板端 MA 网页，管理员在 MA 中登录并配置音乐源；手机曲库、搜索和队列也在 MA 网页中使用。
+2. **手机连接与控制**：打开小瑞音乐控制页，用于手机和小瑞配对、设备选择与播放控制。它不负责配置 MA 音乐源。
+
+板子和手机需要互相可达。二维码按设备当前网络地址生成，不依赖本文固定写入一个 IP。首次部署建议先确认板端 MA 服务在线，再从屏幕扫码。
+
+下面保留的详细语音架构主要描述 RK3576 profile；RK3562 4GB MA 路径与下方 RK3562 2GB PDM/VQE 语音移植资料是不同硬件和运行配置，内存数据不可互相套用。
 
 小瑞是跑在 RK3576 开发板上的中文语音助手：**单进程 C 前端**负责唤醒/断句/识别/播放，
 **板内双网关**分别提供"云端快"与"断网可用"两条链路，**Home Assistant** 接米家设备语音控制。
@@ -18,7 +33,7 @@
     "他说小度小度"                      ← 反例：冷态静默不搭话
 ```
 
-## 功能一览（均为实机声学验收过的状态）
+## RK3576 语音 profile 功能（实机验收记录）
 
 | 功能 | 说明 |
 | --- | --- |
@@ -27,16 +42,16 @@
 | 打断（barge-in） | 回答/音乐/电台播放中说话即可打断，控制线程三路覆盖 |
 | 对话 | 双网关混合路由：云 qwen-flash + 云 ASR ⇄ 本地 RKLLM Qwen2.5-1.5B，按轮自动切换 |
 | 噪声免疫 | 服务端判噪声 → silent 收轮，前端静默收轮**不白送跟说窗**；单字气口门；短文本门不进 LLM |
-| 在线音乐/电台 | MCP 流式音乐 + SomaFM 电台；播放中语音控制音量/下一首/换台/停止；播放中问答**自动让位、答完续播**，纯唤醒只忽略不打断 |
+| 在线音乐/电台（RK3576 profile） | MCP 流式音乐 + SomaFM 电台；播放中语音控制音量/下一首/换台/停止；RK3562 4GB 的 MA + Snapcast 产品路径见上方专页 |
 | 定时提醒/闹钟 | 中文点式表达 + 云 ASR 变体收编；到点 announce 通道主动播报；sqlite 全局化抗断连 |
 | 报时/再说一遍 | 完全离线，东八区口语形秒答 |
 | 本地声纹 | campplus 192 维：注册/"我是谁"/LLM 个性化注入 |
 | Home Assistant | 米家灯/插座语音控制零 LLM 直调 HA REST（主设备白名单防群发误伤）；板上 8123 |
 | 看门狗自愈 | 主循环 120s 停摆 → 自动 reboot → 开机链无人值守恢复 |
 
-### RK3562 / ES8388 近期增强（2026-11-20）
+### RK3562 / ES8388 语音播放器 profile（2026-11-20）
 
-以下为该 profile 的新能力，细节见 `ports/rk3562-es8388/README.md` 与交接文档：
+以下是原有 RK3562 / ES8388 语音播放器 profile 的能力记录；它不等同于上方 4GB Buildroot + Docker MA 音乐主线。细节见 `ports/rk3562-es8388/README.md` 与交接文档：
 
 | 能力 | 说明 |
 | --- | --- |
@@ -53,6 +68,7 @@
 
 | 平台 | 模式 | NPU | 状态 |
 |---|---|---|---|
+| RK3562 4GB | Buildroot + Docker MA + Snapcast 多设备音乐与语音控制 | NPU 用于语音推理；MA 使用 CPU | 已部署并完成板端控制指令测试；资源快照与内核配置见 [专页](ports/rk3562/DOCKER-MA.md) |
 | RK3576 | 双模（云 + 端侧全离线） | 有（ASR 精修 + 本地 LLM） | **已验证**（本仓主述） |
 | RK3308 | 云端音频模式 | 无 | 云端单模端到端**已跑通**（2026-10-21 板测，网关在板外） |
 

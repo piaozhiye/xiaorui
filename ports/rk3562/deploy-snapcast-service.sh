@@ -44,6 +44,7 @@ fi
 command -v adb >/dev/null 2>&1 || { echo "adb is required" >&2; exit 2; }
 adb -s "$SERIAL" get-state 2>/dev/null | grep -qx device || { echo "device unavailable: $SERIAL" >&2; exit 2; }
 REMOTE=/data/xiaorui/snapcast
+MA_GATEWAY_SERVER=${XR_MA_GATEWAY_SERVER:-/data/xiaorui-gateway/server}
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
@@ -69,6 +70,8 @@ XR_SNAPCAST_RAW_FIFO=$REMOTE/music.raw
 XR_MUSIC_FIFO=$REMOTE/music.fifo
 XR_SNAPSERVER_CONFIG=$REMOTE/server.conf
 XR_MUSIC_UI=0
+XR_MA_GATEWAY_SERVER=$MA_GATEWAY_SERVER
+XR_MA_ENV_FILE=${XR_MA_ENV_FILE:-/data/xiaorui-gateway/data/ma-voice.env}
 EOF_CFG
 if [ "$ROLE" = server-client ]; then
     printf 'XR_SNAPCAST_SERVER_BIND=%s\nXR_MUSIC_UI=1\n' "$SERVER_BIND" >>"$TMP/service.env"
@@ -136,10 +139,18 @@ if [ "$ROLE" = server-client ]; then
         adb -s "$SERIAL" shell "chmod 755 '$REMOTE/.install/server-v0.35.0/snapserver' && mv '$REMOTE/.install/server-v0.35.0' '$REMOTE/server-v0.35.0'"
     fi
     adb -s "$SERIAL" shell "mkdir -p '$REMOTE/music-app' '$REMOTE/ffmpeg-local' '$REMOTE/music-state' /data/xiaorui/music-library"
-    for file in server.py music_library.py music_collections.py music_session.py snapcast_control.py pairing_auth.py voice_volume.py music_ui.html music_manifest.webmanifest music_service_worker.js music_icon.svg music_icon_192.png music_icon_512.png; do
+    for file in server.py music_library.py music_collections.py music_session.py snapcast_control.py pairing_auth.py voice_volume.py music_assistant_catalog.py music_ui.html music_manifest.webmanifest music_service_worker.js music_icon.svg music_icon_192.png music_icon_512.png; do
         adb -s "$SERIAL" push "$DIR/../../tools/snapcast_center/$file" "$REMOTE/.install/$file.new" >/dev/null
         adb -s "$SERIAL" shell "chmod 644 '$REMOTE/.install/$file.new' && mv '$REMOTE/.install/$file.new' '$REMOTE/music-app/$file'"
     done
+    if adb -s "$SERIAL" shell "test -d '$MA_GATEWAY_SERVER/core/utils'"; then
+        adb -s "$SERIAL" shell "mkdir -p '$MA_GATEWAY_SERVER/.install'"
+        adb -s "$SERIAL" push "$DIR/../../board-server/pkg/core/utils/music_assistant.py" \
+            "$MA_GATEWAY_SERVER/.install/music_assistant.py.new" >/dev/null
+        adb -s "$SERIAL" shell "chmod 644 '$MA_GATEWAY_SERVER/.install/music_assistant.py.new' && mv '$MA_GATEWAY_SERVER/.install/music_assistant.py.new' '$MA_GATEWAY_SERVER/core/utils/music_assistant.py'"
+    else
+        echo "Music Assistant native catalog unavailable: gateway source not found at $MA_GATEWAY_SERVER" >&2
+    fi
     adb -s "$SERIAL" shell "mkdir -p '$REMOTE/music-app/pyqrcode' '$REMOTE/.install/pyqrcode'"
     for file in __init__.py builder.py tables.py; do
         adb -s "$SERIAL" push "$DIR/../../tools/snapcast_center/pyqrcode/$file" "$REMOTE/.install/pyqrcode/$file.new" >/dev/null

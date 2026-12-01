@@ -1,0 +1,27 @@
+#!/bin/sh
+# Optional QPlay-compatible renderer; never block normal voice/music startup.
+CONFIG=${XR_QPLAY_CONFIG:-/data/xiaorui/qplay/service.env}
+SERVICE=${XR_QPLAY_SERVICE:-/data/xiaorui/qplay/qplay-renderer-service.sh}
+
+case "${1:-start}" in
+    start)
+        [ -r "$CONFIG" ] || { echo "xiaorui-qplay: not configured; skipping"; exit 0; }
+        # shellcheck disable=SC1090
+        . "$CONFIG"
+        [ "${XR_QPLAY_ENABLED:-0}" = 1 ] || { echo "xiaorui-qplay: disabled; skipping"; exit 0; }
+        [ -x "$SERVICE" ] || { echo "xiaorui-qplay: service script missing; skipping"; exit 0; }
+        if ! "$SERVICE" start; then
+            echo "xiaorui-qplay: renderer unavailable; continuing boot" >&2
+        fi
+        ;;
+    stop)
+        [ ! -x "$SERVICE" ] || "$SERVICE" stop || true
+        ;;
+    restart)
+        [ ! -x "$SERVICE" ] || "$SERVICE" restart
+        ;;
+    status)
+        [ ! -x "$SERVICE" ] || "$SERVICE" status
+        ;;
+    *) echo "usage: $0 {start|stop|restart|status}" >&2; exit 2 ;;
+esac
