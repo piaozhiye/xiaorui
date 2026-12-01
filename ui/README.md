@@ -31,10 +31,10 @@ weston 16 判 `transform=90` 为 Invalid，且不会交换逻辑几何。
 
 ## 功能边界
 
-- 表情、时间、对话字幕卡片、对话/设置页、触摸导航。
-- “音乐”入口以独立 Chromium kiosk 窗口打开 Music Assistant Web UI；关闭音乐页上的
-  “返回小瑞”按钮即可回到仍在运行的 LVGL 界面。Chromium 使用独立用户配置目录，
-  不会占用语音 UI 或停止语音服务。
+- 语音首页展示声场状态、麦克风电平、常用语音示例、最近问答与当前播放摘要；对话和设置页继续使用同一套 LVGL 导航。
+- “音乐”入口打开板载 LVGL 原生播放页，提供当前播放状态、上一首、暂停/继续、下一首
+  和播放组音量控制。页面可选读取 Beat ALSA 插件共享内存，以真实播放频段驱动画面；
+  “曲库”页展示本机曲目、艺人、专辑、时长与文件信息，手机/电脑网页用于上传和管理曲库。
 - `--demo` 明确标为预览，所有语音控制禁用，不冒充真实状态。
 - 正常模式等待本机语音 IPC；未连接或超过 2.5 秒无状态回包，停止/音量控件禁用。
 - 前端启用 `XR_UI_SOCKET=/run/xiaorui/frontend.sock` 后，显示真实会话状态、
@@ -97,36 +97,32 @@ UI 部署命令：
 ```bash
 adb -s SERIAL shell 'mkdir -p /data/xiaorui-ui/lib'
 adb -s SERIAL push ui/build/aarch64/xiaorui_ui /data/xiaorui-ui/
+adb -s SERIAL push ui/build/aarch64/music-cover.bmp /data/xiaorui-ui/
 adb -s SERIAL push ui/build/aarch64/lib/liblvgl.so /data/xiaorui-ui/lib/
 adb -s SERIAL push ui/run.sh /data/xiaorui-ui/
 adb -s SERIAL shell 'sh /data/xiaorui-ui/run.sh'
 ```
 
-## Music Assistant 屏幕入口
+## 音乐曲库与播放来源
 
-板端镜像需提供 `/usr/bin/chromium`，Music Assistant Server 则运行在局域网某台常开主机
-或家庭服务器上。此入口只负责在屏幕上打开 MA 的 Web UI；服务器部署、音乐源配置和
-Snapcast 输出仍由 MA Server 负责。不要把测试电脑地址写入固件或源码。
+触摸屏曲库提供“本地音乐”和“Music Assistant”两个来源，不启动 MA 浏览器。两者的列表、
+队列和播放状态分开管理：本地音乐从设备曲库读取，使用小瑞本地队列和 Snapcast 多房间输出；
+MA 来源从其在线曲库读取曲目，点选后由 Music Assistant 的 Snapcast 播放器和 MA 队列接管，
+播放页的暂停、继续、切歌和音量也会发给 MA。MA 来源的进度只显示播放时间，不开放 seek，
+避免把本地文件流的 seek 操作误发到在线队列。
 
-部署入口脚本和返回按钮扩展：
+触摸屏适合快速选歌和基本控制。当前 MA 曲库首屏展示最多 24 首；QQ 音乐、网易云等提供方配置、
+大曲库搜索与播放列表管理仍使用手机或电脑上的 MA 页面。没有歌曲内嵌封面时，播放器页与曲库卡片
+统一使用随 UI 部署的山景图作为默认封面。播放控制页提供上一首、暂停/继续、下一首和音量；
+语音界面与音乐页共用同一套 LVGL 外壳和底部导航。RK3562 ES8388 板已接入预编译的
+Beat ALSA 插件：`xr_spk_beat` 在分析前将 24 kHz 单声道输入转换为硬件要求的
+48 kHz 双声道 S16_LE；音乐播放页通过共享内存读取频谱并驱动画面。若 ALSA 插件在
+PCM 重开时替换共享内存对象，UI 客户端会重新映射，避免继续读旧快照。
 
-```bash
-adb -s SERIAL push ui/ma-kiosk.sh /data/xiaorui-ui/ma-kiosk.sh
-adb -s SERIAL push ui/ma-kiosk-extension /data/xiaorui-ui/ma-kiosk-extension
-adb -s SERIAL shell 'chmod 755 /data/xiaorui-ui/ma-kiosk.sh'
-```
-
-在板端创建 `/data/xiaorui-ui/ma-kiosk.env`，设置可从板子访问的 MA 地址：
-
-```sh
-XR_MA_URL=http://music-assistant-server.local:8095
-```
-
-也可参考仓库里的 `ma-kiosk.env.example`。配置文件只包含服务器地址；首次打开时在 MA
-登录页面正常登录。浏览器数据保存在 `/userdata/xiaorui/music-assistant/profile`，目录权限
-为 0700，登录状态在重启后保留。点击 LVGL 底栏“音乐”打开页面，触摸右上角“返回小瑞”
-关闭 Chromium 窗口并回到小瑞界面。MA 服务暂不可达时由浏览器显示连接错误；入口不会改变
-Snapserver、Snapclient 或语音服务状态。
+通用部署模板仍默认 `XR_SPK=xr_spk`，以兼容未安装 Beat 插件的板子。仅在预编译插件已
+安装到 `/usr/lib/alsa-lib/libasound_module_pcm_beat.so`，且 `/etc/asound.conf` 包含
+`xr_spk_beat` 定义后，才将 `/data/xiaorui/xiaorui.env` 设为 `XR_SPK=xr_spk_beat`。
+该板已验证最终硬件参数为 48 kHz、双声道、S16_LE；TTS 与音乐共用同一输出链路。
 
 ## 开机自启与退出
 
