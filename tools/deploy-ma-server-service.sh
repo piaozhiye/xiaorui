@@ -28,7 +28,7 @@ DOCKER_HOOK=/etc/init.d/S58dockerd
 RUNTIME=/userdata/xiaorui/docker-runtime
 
 if adb -s "$SERIAL" shell "test -e '$DOCKER_HOOK'" \
-    && ! adb -s "$SERIAL" shell "grep -q 'Start Docker before MA' '$DOCKER_HOOK'"; then
+    && ! adb -s "$SERIAL" shell "grep -Eq 'Start Docker before MA|Start Docker from persistent userdata before MA' '$DOCKER_HOOK'"; then
     echo "unexpected existing init hook: $DOCKER_HOOK; refusing to overwrite" >&2
     exit 4
 fi
@@ -45,11 +45,12 @@ adb -s "$SERIAL" push "$DIR/ma-server-service.sh" "$REMOTE/.install/ma-server-se
 adb -s "$SERIAL" shell "chmod 755 '$REMOTE/.install/ma-server-service.sh.new' && mv '$REMOTE/.install/ma-server-service.sh.new' '$REMOTE/ma-server-service.sh'"
 
 if adb -s "$SERIAL" shell "test -e '$HOOK'"; then
-    echo "managed init hook already installed: $HOOK"
+    echo "updating managed init hook: $HOOK"
 else
-    adb -s "$SERIAL" push "$DIR/init-S99xiaorui-ma-server" "/etc/init.d/.S99xiaorui-ma-server.new" >/dev/null
-    adb -s "$SERIAL" shell "chmod 755 '/etc/init.d/.S99xiaorui-ma-server.new' && mv '/etc/init.d/.S99xiaorui-ma-server.new' '$HOOK'"
+    echo "installing init hook: $HOOK"
 fi
+adb -s "$SERIAL" push "$DIR/init-S99xiaorui-ma-server" "/etc/init.d/.S99xiaorui-ma-server.new" >/dev/null
+adb -s "$SERIAL" shell "chmod 755 '/etc/init.d/.S99xiaorui-ma-server.new' && mv '/etc/init.d/.S99xiaorui-ma-server.new' '$HOOK'"
 
 # Install the small persistent Docker runtime controller before the MA S99 hook.
 # The Docker engine/CLI binaries remain separately provisioned under $RUNTIME/docker.

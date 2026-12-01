@@ -18,6 +18,8 @@ USERDATA_ROOT=${XR_MA_USERDATA_ROOT:-/userdata}
 DOCKER_ROOT=${XR_MA_DOCKER_ROOT:-$USERDATA_ROOT/docker}
 DATA_DIR=${XR_MA_DATA_DIR:-$USERDATA_ROOT/xiaorui/music-assistant}
 MOUNTS_FILE=${XR_MA_MOUNTS_FILE:-/proc/mounts}
+RESOLV_CONF=${XR_MA_RESOLV_CONF:-/etc/resolv.conf}
+DNS_WAIT_SECONDS=${XR_MA_DNS_WAIT_SECONDS:-120}
 LOG_LINES=${XR_MA_LOG_LINES:-100}
 
 log() { echo "[ma-server] $*"; }
@@ -49,6 +51,89 @@ userdata_ready() {
         "$USERDATA_ROOT"/*) ;;
         *) fail "MA data directory must be below $USERDATA_ROOT: $DATA_DIR" ;;
     esac
+}
+
+host_dns_ready() {
+    [ -r "$RESOLV_CONF" ] || return 1
+    awk '
+        function valid_ipv4(address, parts, count, i) {
+            count = split(address, parts, ".")
+            if (count != 4) return 0
+            for (i = 1; i <= count; i++) {
+                if (parts[i] !~ /^[0-9]+$/ || parts[i] + 0 > 255) return 0
+            }
+            return 1
+        }
+        $1 == "nameserver" && NF >= 2 {
+            address = $2
+            if (valid_ipv4(address) && address !~ /^127\./ && address != "0.0.0.0") {
+                found = 1
+            } else if (address ~ /^[0-9A-Fa-f:]+$/ && address ~ /:/ &&
+                       address != "::" && address != "::1" &&
+                       address != "0:0:0:0:0:0:0:0" &&
+                       address != "0:0:0:0:0:0:0:1") {
+                found = 1
+            }
+        }
+        END { exit !found }
+    ' "$RESOLV_CONF"
+}
+
+wait_for_host_dns() {
+    case "$DNS_WAIT_SECONDS" in
+        ''|*[!0-9]*) fail "XR_MA_DNS_WAIT_SECONDS must be a non-negative integer" ;;
+    esac
+    waited=0
+    while ! host_dns_ready; do
+        [ "$waited" -lt "$DNS_WAIT_SECONDS" ] \
+            || fail "host DNS is not ready in $RESOLV_CONF; MA was not started"
+        sleep 1
+        waited=$((waited + 1))
+    done
+}
+
+sync_container_dns() {
+    resolv_path=$("$DOCKER" inspect --type container --format '{{.ResolvConfPath}}' "$NAME" 2>/dev/null) \
+        || fail "cannot read MA container resolver path"
+    case "$resolv_path" in
+        "$DOCKER_ROOT"/containers/*/resolv.conf) ;;
+        *) fail "unexpected MA resolver path: $resolv_path" ;;
+    esac
+    [ -f "$resolv_path" ] && [ -w "$resolv_path" ] \
+        || fail "MA resolver file is unavailable: $resolv_path"
+
+    dns_tmp="$resolv_path.tmp.$$"
+    awk '
+        function valid_ipv4(address, parts, count, i) {
+            count = split(address, parts, ".")
+            if (count != 4) return 0
+            for (i = 1; i <= count; i++) {
+                if (parts[i] !~ /^[0-9]+$/ || parts[i] + 0 > 255) return 0
+            }
+            return 1
+        }
+        $1 == "nameserver" && NF >= 2 {
+            address = $2
+            if (valid_ipv4(address) && address !~ /^127\./ && address != "0.0.0.0") {
+                print "nameserver " address
+            } else if (address ~ /^[0-9A-Fa-f:]+$/ && address ~ /:/ &&
+                       address != "::" && address != "::1" &&
+                       address != "0:0:0:0:0:0:0:0" &&
+                       address != "0:0:0:0:0:0:0:1") {
+                print "nameserver " address
+            }
+        }
+    ' "$RESOLV_CONF" >"$dns_tmp" || fail "cannot read host DNS configuration"
+    [ -s "$dns_tmp" ] || { rm -f "$dns_tmp"; fail "host DNS has no usable nameserver"; }
+
+    # Docker bind-mounts this file into the container. Truncate/write in place
+    # so the container sees DHCP changes without requiring a container restart.
+    if ! cmp -s "$dns_tmp" "$resolv_path"; then
+        cat "$dns_tmp" >"$resolv_path" || { rm -f "$dns_tmp"; fail "cannot update MA resolver"; }
+        chmod 644 "$resolv_path" || { rm -f "$dns_tmp"; fail "cannot set MA resolver permissions"; }
+    fi
+    rm -f "$dns_tmp"
+    log "MA DNS synchronized from $RESOLV_CONF"
 }
 
 container_exists() {
@@ -88,6 +173,11 @@ case "$command_name" in
         userdata_ready
         docker_ready
         ensure_container
+        # dockerd may start an auto-restart container before DHCP has populated
+        # the host resolver. Wait for the current network configuration, then
+        # repair Docker's per-container resolver snapshot on every boot.
+        wait_for_host_dns
+        sync_container_dns
         if container_running; then
             log "container already running: $NAME"
             exit 0

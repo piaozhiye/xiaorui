@@ -1,6 +1,48 @@
 #!/bin/sh
 # Start MA after Docker and the local Snapserver have been started.
 SERVICE=${XR_MA_SERVER_SERVICE:-/data/xiaorui/ma-server-service.sh}
+RETRY_PID_FILE=${XR_MA_RETRY_PID_FILE:-/run/xiaorui-ma-server-retry.pid}
+RETRY_LOG=${XR_MA_RETRY_LOG:-/data/xiaorui/ma-server-startup-retry.log}
+
+stop_retry() {
+    if [ -r "$RETRY_PID_FILE" ]; then
+        retry_pid=$(cat "$RETRY_PID_FILE" 2>/dev/null || true)
+        case "$retry_pid" in
+            ''|*[!0-9]*) ;;
+            *) kill "$retry_pid" 2>/dev/null || true ;;
+        esac
+        rm -f "$RETRY_PID_FILE"
+    fi
+}
+
+schedule_retry() {
+    if [ -r "$RETRY_PID_FILE" ]; then
+        retry_pid=$(cat "$RETRY_PID_FILE" 2>/dev/null || true)
+        case "$retry_pid" in
+            ''|*[!0-9]*) ;;
+            *)
+                if kill -0 "$retry_pid" 2>/dev/null; then
+                    echo "xiaorui-ma-server: startup retry already scheduled"
+                    return 0
+                fi
+                ;;
+        esac
+    fi
+
+    (
+        trap 'exit 0' HUP INT TERM
+        trap 'rm -f "$RETRY_PID_FILE"' EXIT
+        while :; do
+            sleep 10
+            : >"$RETRY_LOG"
+            if XR_MA_DNS_WAIT_SECONDS=5 "$SERVICE" start >>"$RETRY_LOG" 2>&1; then
+                exit 0
+            fi
+        done
+    ) </dev/null >/dev/null 2>&1 &
+    echo "$!" >"$RETRY_PID_FILE"
+    echo "xiaorui-ma-server: startup retry scheduled"
+}
 
 case "${1:-start}" in
     start)
@@ -8,14 +50,17 @@ case "${1:-start}" in
             echo "xiaorui-ma-server: service script missing; skipping"
             exit 0
         fi
-        if ! "$SERVICE" start; then
+        if ! XR_MA_DNS_WAIT_SECONDS=${XR_MA_DNS_BOOT_WAIT_SECONDS:-10} "$SERVICE" start; then
             echo "xiaorui-ma-server: could not start MA; continuing boot without MA" >&2
+            schedule_retry
         fi
         ;;
     stop)
+        stop_retry
         [ ! -x "$SERVICE" ] || "$SERVICE" stop || true
         ;;
     restart)
+        stop_retry
         [ ! -x "$SERVICE" ] || "$SERVICE" restart
         ;;
     status)

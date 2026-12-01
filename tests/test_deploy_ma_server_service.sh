@@ -25,8 +25,8 @@ case "$1" in
             "grep -q 'Start MA after Docker and the local Snapserver' '/etc/init.d/S99xiaorui-ma-server'")
                 grep -q 'Start MA after Docker and the local Snapserver' "$ADB_ROOT/etc/init.d/S99xiaorui-ma-server" ;;
             "test -e '/etc/init.d/S58dockerd'") [ -e "$ADB_ROOT/etc/init.d/S58dockerd" ] ;;
-            "grep -q 'Start Docker before MA' '/etc/init.d/S58dockerd'")
-                grep -q 'Start Docker before MA' "$ADB_ROOT/etc/init.d/S58dockerd" ;;
+            "grep -Eq 'Start Docker before MA|Start Docker from persistent userdata before MA' '/etc/init.d/S58dockerd'")
+                grep -Eq 'Start Docker before MA|Start Docker from persistent userdata before MA' "$ADB_ROOT/etc/init.d/S58dockerd" ;;
             "mkdir -p '/userdata/xiaorui/docker-runtime/.install' /etc/init.d")
                 mkdir -p "$ADB_ROOT/userdata/xiaorui/docker-runtime/.install" "$ADB_ROOT/etc/init.d" ;;
             "chmod 755 '/userdata/xiaorui/docker-runtime/.install/start-docker.sh.new' && mv '/userdata/xiaorui/docker-runtime/.install/start-docker.sh.new' '/userdata/xiaorui/docker-runtime/start-docker.sh'")
@@ -90,6 +90,10 @@ OUTPUT=$("$ROOT/tools/deploy-ma-server-service.sh" test-board 2>&1)
 printf '%s\n' "$OUTPUT" | grep -q 'staged without starting MA'
 [ -x "$ADB_ROOT/data/xiaorui/ma-server-service.sh" ] || { echo 'service script missing or not executable' >&2; exit 1; }
 [ -x "$ADB_ROOT/etc/init.d/S99xiaorui-ma-server" ] || { echo 'init hook missing or not executable' >&2; exit 1; }
+grep -q 'startup retry scheduled' "$ADB_ROOT/etc/init.d/S99xiaorui-ma-server" || {
+    echo 'latest MA boot retry hook was not installed' >&2
+    exit 1
+}
 [ -x "$ADB_ROOT/etc/init.d/S58dockerd" ] || { echo 'Docker init hook missing or not executable' >&2; exit 1; }
 [ -x "$ADB_ROOT/userdata/xiaorui/docker-runtime/start-docker.sh" ] || { echo 'Docker startup script missing' >&2; exit 1; }
 [ -x "$ADB_ROOT/userdata/xiaorui/docker-runtime/stop-docker.sh" ] || { echo 'Docker shutdown script missing' >&2; exit 1; }
@@ -99,10 +103,33 @@ if grep -E 'docker (pull|start)|ma-server-service.sh (start|restart)' "$ADB_LOG"
     echo 'installer tried to start or pull MA' >&2
     exit 1
 fi
+cat >"$ADB_ROOT/etc/init.d/S99xiaorui-ma-server" <<'OLD_MANAGED_HOOK'
+#!/bin/sh
+# Start MA after Docker and the local Snapserver have been started.
+SERVICE=${XR_MA_SERVER_SERVICE:-/data/xiaorui/ma-server-service.sh}
+case "${1:-start}" in
+    start) [ ! -x "$SERVICE" ] || "$SERVICE" start ;;
+    stop) [ ! -x "$SERVICE" ] || "$SERVICE" stop ;;
+    *) exit 2 ;;
+esac
+OLD_MANAGED_HOOK
 rm "$ADB_ROOT/data/xiaorui/ma-server.env"
 "$ROOT/tools/deploy-ma-server-service.sh" test-board >/dev/null
 [ -f "$ADB_ROOT/data/xiaorui/ma-server.env" ] || { echo 'example config was not installed when absent' >&2; exit 1; }
+[ -x "$ADB_ROOT/etc/init.d/S99xiaorui-ma-server" ] || { echo 'updated MA init hook is not executable' >&2; exit 1; }
+grep -q 'startup retry scheduled' "$ADB_ROOT/etc/init.d/S99xiaorui-ma-server" || {
+    echo 'installer did not refresh an older managed MA init hook' >&2
+    exit 1
+}
 [ "$(stat -c %a "$ADB_ROOT/data/xiaorui/ma-server.env")" = 600 ] || { echo 'example config permissions are not 0600' >&2; exit 1; }
+sed 's/Start Docker before MA/Start Docker from persistent userdata before MA/' \
+    "$ADB_ROOT/etc/init.d/S58dockerd" >"$TMP/legacy-docker-hook"
+cp "$TMP/legacy-docker-hook" "$ADB_ROOT/etc/init.d/S58dockerd"
+"$ROOT/tools/deploy-ma-server-service.sh" test-board >"$TMP/legacy-hook.log" 2>&1 || {
+    cat "$TMP/legacy-hook.log" >&2
+    echo 'installer rejected a compatible older managed Docker hook' >&2
+    exit 1
+}
 printf 'unexpected hook\n' >"$ADB_ROOT/etc/init.d/S99xiaorui-ma-server"
 PUSHES_BEFORE=$(grep -c '^push ' "$ADB_LOG")
 set +e

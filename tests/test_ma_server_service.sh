@@ -8,7 +8,15 @@ cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT HUP INT TERM
 
 mkdir -p "$TMP/bin" "$TMP/userdata/xiaorui/music-assistant"
+mkdir -p "$TMP/userdata/docker/containers/fake-container"
 touch "$TMP/userdata-mounted"
+cat >"$TMP/resolv.conf" <<'EOF_RESOLV'
+nameserver 203.0.113.1
+nameserver 0.0.0.0
+search lan
+EOF_RESOLV
+RESOLV_PATH=$TMP/userdata/docker/containers/fake-container/resolv.conf
+printf '# initially captured before DHCP\n' >"$RESOLV_PATH"
 cat >"$TMP/mounts" <<EOF_MOUNTS
 /dev/test $TMP/userdata ext4 rw,relatime 0 0
 EOF_MOUNTS
@@ -34,13 +42,17 @@ case "$1" in
         [ -e "$XR_TEST_CONTAINER" ] || exit 1
         case "$*" in
             *"--format"*)
-                if [ -e "$XR_TEST_RUNNING" ]; then echo true; else echo false; fi
+                case "$*" in
+                    *ResolvConfPath*) echo "$XR_TEST_RESOLV_PATH" ;;
+                    *) if [ -e "$XR_TEST_RUNNING" ]; then echo true; else echo false; fi ;;
+                esac
                 ;;
         esac
         ;;
     create)
         : > "$XR_TEST_CONTAINER"
         : > "$XR_TEST_IMAGE"
+        : > "$XR_TEST_RESOLV_PATH"
         echo fake-container-id
         ;;
     start) : > "$XR_TEST_RUNNING" ;;
@@ -63,6 +75,9 @@ export XR_TEST_CONTAINER="$TMP/container"
 export XR_TEST_RUNNING="$TMP/running"
 export XR_TEST_IMAGE="$TMP/image"
 export XR_TEST_DOCKER_ROOT="$TMP/userdata/docker"
+export XR_MA_RESOLV_CONF="$TMP/resolv.conf"
+export XR_MA_DNS_WAIT_SECONDS=0
+export XR_TEST_RESOLV_PATH="$RESOLV_PATH"
 
 sh -n "$SERVICE"
 
@@ -86,6 +101,35 @@ grep -F -- '--restart unless-stopped' "$XR_TEST_DOCKER_CALLS" >/dev/null
 grep -F -- "$TMP/userdata/xiaorui/music-assistant:/data" "$XR_TEST_DOCKER_CALLS" >/dev/null
 grep -F -- 'ghcr.io/music-assistant/server:2.10.13' "$XR_TEST_DOCKER_CALLS" >/dev/null
 grep -q 'container started: music-assistant-server' "$TMP/out"
+grep -Fx 'nameserver 203.0.113.1' "$RESOLV_PATH" >/dev/null
+if grep -q '0.0.0.0' "$RESOLV_PATH"; then
+    echo "invalid DHCP resolver leaked into MA container" >&2
+    exit 1
+fi
+
+# Every boot/start repairs Docker's stale resolver snapshot using current DHCP DNS.
+printf '# stale empty resolver captured by dockerd\n' >"$RESOLV_PATH"
+cat >"$TMP/resolv.conf" <<'EOF_RESOLV'
+nameserver 198.51.100.1
+EOF_RESOLV
+: > "$XR_TEST_DOCKER_CALLS"
+"$SERVICE" start >"$TMP/out"
+grep -Fx 'nameserver 198.51.100.1' "$RESOLV_PATH" >/dev/null
+if grep -q '203.0.113.1' "$RESOLV_PATH"; then
+    echo "stale resolver survived DHCP change" >&2
+    exit 1
+fi
+
+# Do not silently preserve stale DNS when DHCP has not supplied a usable server.
+printf 'nameserver 0.0.0.0\nnameserver 127.0.0.1\nnameserver 0:0:0:0:0:0:0:1\n' >"$TMP/resolv.conf"
+cp "$RESOLV_PATH" "$TMP/resolver.before-no-dns"
+if "$SERVICE" start >"$TMP/out" 2>&1; then
+    echo "start unexpectedly accepted an empty/loopback-only host resolver" >&2
+    exit 1
+fi
+grep -q 'host DNS is not ready' "$TMP/out"
+cmp "$TMP/resolver.before-no-dns" "$RESOLV_PATH"
+printf 'nameserver 198.51.100.1\n' >"$TMP/resolv.conf"
 
 # Start is idempotent and does not create a second container.
 : > "$XR_TEST_DOCKER_CALLS"
