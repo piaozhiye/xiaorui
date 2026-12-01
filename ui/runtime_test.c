@@ -401,6 +401,60 @@ static void test_settings_network_addresses(void) {
     ip.ipv4.sin_addr.s_addr = 0;
     assert(!settings_has_lan_address(&entry));
     assert(!settings_has_lan_address(NULL));
+
+    union { struct sockaddr address; struct sockaddr_in ipv4; } wired = {
+        .ipv4 = {.sin_family = AF_INET}}, wireless = {
+        .ipv4 = {.sin_family = AF_INET}};
+    wired.ipv4.sin_addr.s_addr = htonl(0xc0000228);
+    wireless.ipv4.sin_addr.s_addr = htonl(0xc0000229);
+    struct ifaddrs ethernet = {.ifa_name = "eth0", .ifa_addr = &wired.address,
+        .ifa_flags = IFF_UP | IFF_RUNNING};
+    struct ifaddrs wifi = {.ifa_name = "wlan0", .ifa_addr = &wireless.address,
+        .ifa_flags = IFF_UP | IFF_RUNNING, .ifa_next = &ethernet};
+    char selected[INET_ADDRSTRLEN];
+    assert(settings_find_lan_ipv4(&wifi, "", selected, sizeof(selected)));
+    assert(!strcmp(selected, "192.0.2.40"));
+
+    FILE *routes = tmpfile();
+    assert(routes);
+    fputs("Iface Destination Gateway Flags RefCnt Use Metric Mask\n"
+          "eth0 00000000 010200C0 0003 0 0 100 00000000\n"
+          "wlan0 00000000 010200C0 0003 0 0 20 00000000\n"
+          "wlan0 000200C0 00000000 0001 0 0 1 00FFFFFF\n", routes);
+    rewind(routes);
+    char route_interface[IFNAMSIZ];
+    assert(settings_read_default_route_interface(routes, route_interface,
+                                                  sizeof(route_interface)));
+    assert(!strcmp(route_interface, "wlan0"));
+    fclose(routes);
+    assert(settings_find_lan_ipv4(&wifi, route_interface, selected, sizeof(selected)));
+    assert(!strcmp(selected, "192.0.2.41"));
+}
+
+static void test_settings_ma_web_qr(void) {
+    assert(settings_ma_qr_canvas && settings_ma_url_label);
+    settings_update_ma_qr("192.0.2.15", true);
+    assert(!lv_obj_has_flag(settings_ma_qr_canvas, LV_OBJ_FLAG_HIDDEN));
+    assert(!strcmp(settings_ma_qr_payload, "http://192.0.2.15:8095/"));
+    assert(!strcmp(lv_label_get_text(settings_ma_url_label),
+                   "http://192.0.2.15:8095/"));
+    lv_obj_update_layout(settings_page);
+    lv_area_t qr, status, instructions, url, card;
+    lv_obj_get_coords(settings_ma_qr_canvas, &qr);
+    lv_obj_get_coords(settings_ma_status, &status);
+    lv_obj_t *instruction_label = find_label(settings_ma_card,
+        "手机扫码打开 MA 网页曲库与音乐源管理，\n"
+        "请让手机和小瑞连接同一局域网。");
+    assert(instruction_label);
+    lv_obj_get_coords(instruction_label, &instructions);
+    lv_obj_get_coords(settings_ma_url_label, &url);
+    lv_obj_get_coords(settings_ma_card, &card);
+    assert(qr.x2 < url.x1);
+    assert(status.y2 < instructions.y1 && instructions.y2 < url.y1);
+    assert(qr.y2 < card.y2 && url.y2 < card.y2);
+    settings_update_ma_qr("192.0.2.15", false);
+    assert(lv_obj_has_flag(settings_ma_qr_canvas, LV_OBJ_FLAG_HIDDEN));
+    assert(strstr(lv_label_get_text(settings_ma_url_label), "MA 服务暂不可用"));
 }
 
 static void write_pairing_fixture(const char *code, long age) {
@@ -515,6 +569,7 @@ static void test_settings_stays_inside_navigation_footer(void) {
     assert(settings_network_status && settings_exit_button && settings_exit_hint);
     assert(settings_pairing_card && settings_ma_card && settings_sound_card &&
            settings_device_card && settings_ma_status);
+    test_settings_ma_web_qr();
     assert(!strcmp(lv_label_get_text(lv_obj_get_child(settings_pairing_card, 0)),
                    "手机连接与控制"));
     assert(lv_obj_get_y(settings_pairing_card) < lv_obj_get_y(settings_ma_card));
@@ -564,6 +619,17 @@ static void test_settings_stays_inside_navigation_footer(void) {
     lv_obj_get_coords(settings_page, &viewport);
     lv_obj_get_coords(navigation_bar, &footer);
     assert(viewport.y2 < footer.y1);
+    const char *ma_snapshot = getenv("XR_UI_SETTINGS_MA_QR_SNAPSHOT");
+    if (ma_snapshot) {
+        music_ma_status_cache_ready = true;
+        music_ma_cache_updated_ms = monotonic_ms();
+        refresh_settings_ma(music_ma_cache_updated_ms);
+        settings_update_ma_qr("192.0.2.15", true);
+        lv_obj_scroll_to_y(settings_page, 0, LV_ANIM_OFF);
+        lv_obj_update_layout(settings_page);
+        lv_refr_now(NULL);
+        assert(xr_display_dump(ma_snapshot) == 0);
+    }
     const char *snapshot = getenv("XR_UI_SETTINGS_SNAPSHOT");
     if (snapshot) {
         lv_obj_scroll_to_y(settings_page, 0, LV_ANIM_OFF);

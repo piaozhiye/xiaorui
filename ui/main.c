@@ -10,8 +10,10 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
+#include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -35,6 +37,8 @@ static lv_obj_t *conversation_page;
 static lv_obj_t *settings_page;
 static lv_obj_t *settings_pairing_card;
 static lv_obj_t *settings_ma_card;
+static lv_obj_t *settings_ma_qr_canvas;
+static lv_obj_t *settings_ma_url_label;
 static lv_obj_t *settings_sound_card;
 static lv_obj_t *settings_device_card;
 static lv_obj_t *settings_ma_status;
@@ -219,6 +223,9 @@ static lv_color_t pairing_qr_pixels[PAIRING_QR_SIZE * PAIRING_QR_SIZE];
 static char displayed_pairing_payload[320];
 static char pairing_info_path[512];
 static char pairing_rotate_path[512];
+#define SETTINGS_MA_QR_SIZE 176
+static lv_color_t settings_ma_qr_pixels[SETTINGS_MA_QR_SIZE * SETTINGS_MA_QR_SIZE];
+static char settings_ma_qr_payload[320];
 
 static void set_active_navigation(int active);
 static void set_music_controls(bool service_available, bool has_track);
@@ -1608,8 +1615,11 @@ static void tts_volume_changed(lv_event_t *event) {
         lv_label_set_text(connection_label, "语音音量请求未发送，请稍后重试");
 }
 
-static bool pairing_qr_update(const char *payload) {
-    if (!payload || !*payload || strlen(payload) >= sizeof(displayed_pairing_payload))
+static bool settings_qr_update(lv_obj_t *canvas, lv_color_t *pixels, int size,
+                               char *displayed, size_t displayed_capacity,
+                               const char *payload) {
+    if (!canvas || !pixels || !displayed || !displayed_capacity ||
+        !payload || !*payload || strlen(payload) >= displayed_capacity)
         return false;
     uint8_t temporary[qrcodegen_BUFFER_LEN_MAX];
     uint8_t qr[qrcodegen_BUFFER_LEN_MAX];
@@ -1619,16 +1629,16 @@ static bool pairing_qr_update(const char *payload) {
     const int modules = qrcodegen_getSize(qr);
     const int quiet = 4;
     const int total = modules + quiet * 2;
-    if (modules <= 0 || total > PAIRING_QR_SIZE)
+    if (modules <= 0 || total > size)
         return false;
-    const int scale = PAIRING_QR_SIZE / total;
+    const int scale = size / total;
     const int drawn = total * scale;
-    const int offset = (PAIRING_QR_SIZE - drawn) / 2;
+    const int offset = (size - drawn) / 2;
     const lv_color_t white = lv_color_hex(0xffffff);
     const lv_color_t black = lv_color_hex(0x10151d);
-    for (int y = 0; y < PAIRING_QR_SIZE; y++)
-        for (int x = 0; x < PAIRING_QR_SIZE; x++)
-            pairing_qr_pixels[y * PAIRING_QR_SIZE + x] = white;
+    for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+            pixels[y * size + x] = white;
     for (int y = 0; y < modules; y++) {
         for (int x = 0; x < modules; x++) {
             if (!qrcodegen_getModule(qr, x, y)) continue;
@@ -1636,12 +1646,53 @@ static bool pairing_qr_update(const char *payload) {
             const int top = offset + (y + quiet) * scale;
             for (int py = 0; py < scale; py++)
                 for (int px = 0; px < scale; px++)
-                    pairing_qr_pixels[(top + py) * PAIRING_QR_SIZE + left + px] = black;
+                    pixels[(top + py) * size + left + px] = black;
         }
     }
-    lv_obj_invalidate(pairing_qr_canvas);
-    memcpy(displayed_pairing_payload, payload, strlen(payload) + 1);
+    lv_obj_invalidate(canvas);
+    memcpy(displayed, payload, strlen(payload) + 1);
     return true;
+}
+
+static bool pairing_qr_update(const char *payload) {
+    return settings_qr_update(pairing_qr_canvas, pairing_qr_pixels,
+                              PAIRING_QR_SIZE, displayed_pairing_payload,
+                              sizeof(displayed_pairing_payload), payload);
+}
+
+static void settings_update_ma_qr(const char *ip_address, bool ma_online) {
+    if (!settings_ma_qr_canvas || !settings_ma_url_label) return;
+    if (!ma_online) {
+        settings_ma_qr_payload[0] = '\0';
+        lv_obj_add_flag(settings_ma_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(settings_ma_url_label, "MA 服务暂不可用，请稍后重试");
+        return;
+    }
+    if (!ip_address || !*ip_address) {
+        settings_ma_qr_payload[0] = '\0';
+        lv_obj_add_flag(settings_ma_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(settings_ma_url_label, "未获取到板端局域网地址");
+        return;
+    }
+    char url[sizeof(settings_ma_qr_payload)];
+    int length = snprintf(url, sizeof(url), "http://%s:8095/", ip_address);
+    if (length < 0 || (size_t)length >= sizeof(url)) {
+        settings_ma_qr_payload[0] = '\0';
+        lv_obj_add_flag(settings_ma_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(settings_ma_url_label, "二维码生成失败，请检查网络地址");
+        return;
+    }
+    if (strcmp(url, settings_ma_qr_payload) &&
+        !settings_qr_update(settings_ma_qr_canvas, settings_ma_qr_pixels,
+                            SETTINGS_MA_QR_SIZE, settings_ma_qr_payload,
+                            sizeof(settings_ma_qr_payload), url)) {
+        settings_ma_qr_payload[0] = '\0';
+        lv_obj_add_flag(settings_ma_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(settings_ma_url_label, "二维码生成失败，请检查网络地址");
+        return;
+    }
+    lv_obj_clear_flag(settings_ma_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(settings_ma_url_label, settings_ma_qr_payload);
 }
 
 static void pairing_set_layout(bool show_qr) {
@@ -2033,21 +2084,86 @@ static void build_conversation(lv_obj_t *screen) {
     lv_obj_set_pos(answer_label, 26, 52);
     lv_obj_set_width(answer_label, 884);
 }
-static bool settings_has_lan_address(const struct ifaddrs *interfaces) {
+static bool settings_is_lan_ipv4(const struct ifaddrs *entry) {
+    /* Container-only interfaces do not establish phone LAN reachability. */
+    if (!entry || (entry->ifa_name &&
+        (!strncmp(entry->ifa_name, "docker", 6) ||
+         !strncmp(entry->ifa_name, "veth", 4) ||
+         !strncmp(entry->ifa_name, "br-", 3)))) return false;
+    if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_INET ||
+        !(entry->ifa_flags & IFF_UP) || !(entry->ifa_flags & IFF_RUNNING) ||
+        (entry->ifa_flags & IFF_LOOPBACK)) return false;
+    const struct sockaddr_in *address = (const struct sockaddr_in *)entry->ifa_addr;
+    uint32_t host = ntohl(address->sin_addr.s_addr);
+    return host && (host >> 24) != 127 && (host >> 16) != 0xa9fe;
+}
+
+static bool settings_read_default_route_interface(FILE *routes, char *output,
+                                                   size_t output_capacity) {
+    if (!routes || !output || !output_capacity) return false;
+    output[0] = '\0';
+    char line[256];
+    if (!fgets(line, sizeof(line), routes)) return false;
+    unsigned long best_metric = ULONG_MAX;
+    bool found = false;
+    while (fgets(line, sizeof(line), routes)) {
+        char interface_name[IFNAMSIZ];
+        unsigned long destination, gateway, flags, ref_count, use, metric, mask;
+        int parsed = sscanf(line, "%15s %lx %lx %lx %lu %lu %lu %lx",
+                            interface_name, &destination, &gateway, &flags,
+                            &ref_count, &use, &metric, &mask);
+        (void)gateway;
+        (void)ref_count;
+        (void)use;
+        (void)mask;
+        if (parsed != 8 || destination != 0 || !(flags & 0x1) ||
+            metric >= best_metric || strlen(interface_name) >= output_capacity)
+            continue;
+        memcpy(output, interface_name, strlen(interface_name) + 1);
+        best_metric = metric;
+        found = true;
+    }
+    return found;
+}
+
+static bool settings_find_lan_ipv4(const struct ifaddrs *interfaces,
+                                   const char *preferred_interface,
+                                   char *output, size_t output_capacity) {
+    if (!output || !output_capacity) return false;
+    output[0] = '\0';
+    if (preferred_interface && *preferred_interface) {
+        for (const struct ifaddrs *entry = interfaces; entry; entry = entry->ifa_next) {
+            if (!entry->ifa_name || strcmp(entry->ifa_name, preferred_interface) ||
+                !settings_is_lan_ipv4(entry)) continue;
+            const struct sockaddr_in *address = (const struct sockaddr_in *)entry->ifa_addr;
+            return inet_ntop(AF_INET, &address->sin_addr, output,
+                             (socklen_t)output_capacity) != NULL;
+        }
+    }
+    /* Fall back to the board's wired LAN, then Wi-Fi; ignore container bridges. */
+    static const char *preferred[] = {"eth0", "wlan0"};
+    for (size_t priority = 0; priority < sizeof(preferred) / sizeof(preferred[0]);
+         ++priority) {
+        for (const struct ifaddrs *entry = interfaces; entry; entry = entry->ifa_next) {
+            if (!entry->ifa_name || strcmp(entry->ifa_name, preferred[priority]) ||
+                !settings_is_lan_ipv4(entry)) continue;
+            const struct sockaddr_in *address = (const struct sockaddr_in *)entry->ifa_addr;
+            return inet_ntop(AF_INET, &address->sin_addr, output,
+                             (socklen_t)output_capacity) != NULL;
+        }
+    }
     for (const struct ifaddrs *entry = interfaces; entry; entry = entry->ifa_next) {
-        /* Container-only interfaces do not establish phone LAN reachability. */
-        if (entry->ifa_name && (!strncmp(entry->ifa_name, "docker", 6) ||
-            !strncmp(entry->ifa_name, "veth", 4) ||
-            !strncmp(entry->ifa_name, "br-", 3))) continue;
-        if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_INET ||
-            !(entry->ifa_flags & IFF_UP) || !(entry->ifa_flags & IFF_RUNNING) ||
-            (entry->ifa_flags & IFF_LOOPBACK)) continue;
+        if (!settings_is_lan_ipv4(entry)) continue;
         const struct sockaddr_in *address = (const struct sockaddr_in *)entry->ifa_addr;
-        uint32_t host = ntohl(address->sin_addr.s_addr);
-        if (host && (host >> 24) != 127 && (host >> 16) != 0xa9fe)
-            return true;
+        return inet_ntop(AF_INET, &address->sin_addr, output,
+                         (socklen_t)output_capacity) != NULL;
     }
     return false;
+}
+
+static bool settings_has_lan_address(const struct ifaddrs *interfaces) {
+    char address[INET_ADDRSTRLEN];
+    return settings_find_lan_ipv4(interfaces, "", address, sizeof(address));
 }
 
 static void refresh_settings_network(uint64_t now_ms) {
@@ -2057,7 +2173,19 @@ static void refresh_settings_network(uint64_t now_ms) {
     settings_network_checked_ms = now_ms;
     struct ifaddrs *interfaces = NULL;
     int result = getifaddrs(&interfaces);
+    char lan_address[INET_ADDRSTRLEN] = {0};
     bool online = result == 0 && settings_has_lan_address(interfaces);
+    if (online) {
+        char route_interface[IFNAMSIZ] = {0};
+        FILE *routes = fopen("/proc/net/route", "r");
+        if (routes) {
+            (void)settings_read_default_route_interface(routes, route_interface,
+                                                        sizeof(route_interface));
+            fclose(routes);
+        }
+        (void)settings_find_lan_ipv4(interfaces, route_interface, lan_address,
+                                     sizeof(lan_address));
+    }
     if (interfaces) freeifaddrs(interfaces);
     const char *text = result != 0 ? "暂时无法读取网络状态" :
                        online ? "已接入局域网" : "未接入局域网，请检查连接";
@@ -2065,6 +2193,11 @@ static void refresh_settings_network(uint64_t now_ms) {
         lv_label_set_text(settings_network_status, text);
     lv_obj_set_style_text_color(settings_network_status,
         lv_color_hex(online ? 0x82c6b0 : 0xe5ae76), 0);
+    pthread_mutex_lock(&music_ma_cache_mutex);
+    bool ma_online = music_ma_status_cache_ready &&
+                     now_ms - music_ma_cache_updated_ms <= 6000;
+    pthread_mutex_unlock(&music_ma_cache_mutex);
+    settings_update_ma_qr(lan_address, ma_online);
 }
 
 static void refresh_settings_ma(uint64_t now_ms) {
@@ -2163,12 +2296,20 @@ static void build_settings(lv_obj_t *screen) {
     accent_card(settings_ma_card, 0xf0b36f);
     label(settings_ma_card, "Music Assistant", 40, 24, 850,
           title_font.font, 0xf1d2a1);
-    settings_ma_status = label(settings_ma_card, "正在检查板端服务…", 40, 88,
-                               872, body_font.font, 0x82c6b0);
+    settings_ma_qr_canvas = lv_canvas_create(settings_ma_card);
+    lv_canvas_set_buffer(settings_ma_qr_canvas, settings_ma_qr_pixels,
+                         SETTINGS_MA_QR_SIZE, SETTINGS_MA_QR_SIZE,
+                         LV_IMG_CF_TRUE_COLOR);
+    lv_obj_set_pos(settings_ma_qr_canvas, 36, 62);
+    lv_obj_add_flag(settings_ma_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+    settings_ma_status = label(settings_ma_card, "正在检查板端服务…", 250, 72,
+                               650, body_font.font, 0x82c6b0);
     label(settings_ma_card,
-          "手机端控制入口：扫描上方二维码进入小瑞音乐控制，\n"
-          "在曲库中选择 Music Assistant，浏览歌曲并控制播放。",
-          40, 146, 872, tag_font, 0xa9b5c5);
+          "手机扫码打开 MA 网页曲库与音乐源管理，\n"
+          "请让手机和小瑞连接同一局域网。",
+          250, 120, 650, tag_font, 0xa9b5c5);
+    settings_ma_url_label = label(settings_ma_card, "等待服务和局域网就绪…",
+                                   250, 206, 650, tag_font, 0xf0b36f);
     refresh_settings_ma(monotonic_ms());
 
     lv_obj_t *details = panel(settings_page, 64, 1580, 952, 550, 0x1b2939, 28);
