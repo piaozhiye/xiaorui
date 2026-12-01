@@ -205,8 +205,26 @@ def _select_player(ma, cfg):
             raise MusicAssistantError("找到多个 Snapcast 播放设备，请设置 XR_MA_PLAYER_NAME")
     player = players[0]
     player_id = player.get("player_id")
-    queue = next((q for q in queues if q.get("queue_id") == player_id
-                  or q.get("player_id") == player_id), None)
+    # A player's active queue is not guaranteed to be its default queue. This
+    # happens with synced/redirected playback sources: the player can expose a
+    # different queue_id than player_id. Resolve the active queue explicitly
+    # before falling back to the historical one-to-one mapping.
+    queue = None
+    try:
+        active_queue = ma.command("player_queues/get_active_queue", {
+            "player_id": player_id,
+        })
+        if (isinstance(active_queue, dict)
+                and isinstance(active_queue.get("queue_id"), str)
+                and active_queue["queue_id"].strip()):
+            queue = active_queue
+    except MusicAssistantError:
+        # Older MA versions may not expose get_active_queue. Keep compatibility
+        # with the queue_id == player_id mapping used by those versions.
+        pass
+    if queue is None:
+        queue = next((q for q in queues if q.get("queue_id") == player_id
+                      or q.get("player_id") == player_id), None)
     if queue is None:
         raise MusicAssistantError("Snapcast 播放设备没有可控制的播放队列")
     return player, queue
@@ -506,7 +524,9 @@ def control(conn, action, *, query=None, volume=None):
                 # Music Assistant interprets PREVIOUS as “restart this track”
                 # once playback has progressed past its restart threshold. A
                 # spoken “上一首” should skip the current item, so follow that
-                # restart with one more previous command in this case.
+                # restart with one more previous command in this case. Route
+                # through the player command so MA resolves its current active
+                # or synced queue instead of trusting a possibly stale queue_id.
                 try:
                     elapsed = float(queue.get("elapsed_time", 0) or 0)
                 except (TypeError, ValueError, OverflowError):
@@ -521,7 +541,12 @@ def control(conn, action, *, query=None, volume=None):
                         elapsed += now - updated_at
                 repeat = 2 if elapsed > 5 else 1
                 for _ in range(repeat):
-                    ma.command("player_queues/previous", {"queue_id": queue_id})
+                    ma.command("players/cmd/previous", {"player_id": player_id})
+            elif action == "next":
+                # Let MA resolve the queue currently attached to this player.
+                # A player can switch to a synced queue whose queue_id differs
+                # from its default queue_id, making player_queues/next fail.
+                ma.command("players/cmd/next", {"player_id": player_id})
             else:
                 ma.command(f"player_queues/{action}", {"queue_id": queue_id})
             responses = {"pause": "好，暂停了", "resume": "好，继续播放",

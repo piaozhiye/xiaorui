@@ -23,6 +23,7 @@ class FakeMAWebSocket:
         self.many_players = many_players
         self.queue_elapsed_time = 35
         self.queue_elapsed_updated = None
+        self.active_queue = None
 
     def __enter__(self):
         return self
@@ -53,6 +54,17 @@ class FakeMAWebSocket:
                        "elapsed_time": self.queue_elapsed_time,
                        "elapsed_time_last_updated": self.queue_elapsed_updated,
                        "current_index": 1, "queue_size": 4}]
+        elif name == "player_queues/get_active_queue":
+            result = self.active_queue or {
+                "queue_id": "snap-1", "player_id": "snap-1", "state": "playing",
+                "current_item": {"name": "晴天", "uri": "qqmusic://track/one",
+                                 "duration": 269,
+                                 "artists": [{"name": "周杰伦"}],
+                                 "album": {"name": "叶惠美"}},
+                "elapsed_time": self.queue_elapsed_time,
+                "elapsed_time_last_updated": self.queue_elapsed_updated,
+                "current_index": 1, "queue_size": 4,
+            }
         elif name == "providers":
             result = [{"instance_id": "qqmusic--account", "domain": "qqmusic", "type": "music", "available": True}]
         elif name == "music/search":
@@ -186,7 +198,8 @@ class MusicAssistantVoiceTests(unittest.TestCase):
 
         def send_with_ma_queue_shape(raw):
             command = json.loads(raw)
-            if command["command"] == "player_queues/all":
+            if command["command"] in ("player_queues/all",
+                                       "player_queues/get_active_queue"):
                 self.ws.sent.append(command)
                 self.ws.responses.append(json.dumps({
                     "message_id": command["message_id"],
@@ -271,11 +284,11 @@ class MusicAssistantVoiceTests(unittest.TestCase):
         result = control(self.conn, "previous")
         self.assertTrue(result["ok"])
         previous_commands = [c for c in self.ws.sent
-                             if c["command"] == "player_queues/previous"]
+                             if c["command"] == "players/cmd/previous"]
         # MA's first previous press restarts the current item after playback
         # has progressed; the second press performs the requested track skip.
         self.assertEqual(len(previous_commands), 2)
-        self.assertTrue(all(c["args"] == {"queue_id": "snap-1"}
+        self.assertTrue(all(c["args"] == {"player_id": "snap-1"}
                             for c in previous_commands))
 
     def test_previous_uses_updated_elapsed_time_at_restart_boundary(self):
@@ -285,8 +298,24 @@ class MusicAssistantVoiceTests(unittest.TestCase):
             result = control(self.conn, "previous")
         self.assertTrue(result["ok"])
         previous_commands = [c for c in self.ws.sent
-                             if c["command"] == "player_queues/previous"]
+                             if c["command"] == "players/cmd/previous"]
         self.assertEqual(len(previous_commands), 2)
+
+    def test_next_routes_through_player_to_the_current_active_queue(self):
+        self.ws.active_queue = {
+            "queue_id": "synced-room-queue", "state": "playing",
+            "current_index": 1, "items": 4,
+            "current_item": {"name": "正在播放的曲目"},
+        }
+
+        result = control(self.conn, "next")
+
+        self.assertTrue(result["ok"])
+        next_commands = [c for c in self.ws.sent
+                         if c["command"] == "players/cmd/next"]
+        self.assertEqual(len(next_commands), 1)
+        self.assertEqual(next_commands[0]["args"], {"player_id": "snap-1"})
+        self.assertNotIn("player_queues/next", self.commands())
 
     def test_transport_and_relative_volume_confirmations_are_short_and_specific(self):
         expected = {
@@ -302,6 +331,8 @@ class MusicAssistantVoiceTests(unittest.TestCase):
                 result = control(self.conn, action)
                 self.assertTrue(result["ok"])
                 self.assertEqual(result["response"], response)
+        self.assertIn("players/cmd/next", self.commands())
+        self.assertIn("players/cmd/previous", self.commands())
 
     def test_relative_volume_changes_by_fifteen_percentage_points(self):
         for action, expected in (("volume_up", 65), ("volume_down", 35)):
@@ -322,7 +353,7 @@ class MusicAssistantVoiceTests(unittest.TestCase):
     def test_async_control_runs_ma_request_off_the_calling_loop(self):
         result = asyncio.run(control_async(self.conn, "next"))
         self.assertEqual(result["response"], "好，切到下一首了")
-        self.assertIn("player_queues/next", self.commands())
+        self.assertIn("players/cmd/next", self.commands())
 
     def test_status_marks_a_current_track_active(self):
         result = control(self.conn, "status")

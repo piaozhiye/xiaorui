@@ -35,6 +35,10 @@ _PAIRING_DISPLAY_LOCK = threading.Lock()
 def _music_assistant_library_error(exc):
     """Translate MA failures into actionable UI text without exposing details."""
     message = str(exc).casefold()
+    if "访问令牌无效或已过期" in message:
+        return "访问令牌无效或已过期，请联系管理员更新设备连接配置。"
+    if "music assistant 登录失败" in message:
+        return "Music Assistant 登录失败，请检查设备连接配置。"
     if "access token" in message and ("invalid" in message or "expired" in message):
         return "访问令牌无效或已过期，请联系管理员更新设备连接配置。"
     if ("登录失败" in message or "authentication" in message
@@ -42,6 +46,35 @@ def _music_assistant_library_error(exc):
             or "not authenticated" in message):
         return "Music Assistant 登录失败，请检查设备连接配置。"
     return "Music Assistant 暂时不可用，请检查服务与网络连接。"
+
+
+def _music_assistant_get(server, request_path, query_string=""):
+    """Build the authenticated web and loopback MA status/library response."""
+    catalog = getattr(server, "ma_catalog", None)
+    if catalog is None:
+        return 503, {"ok": False, "error": "Music Assistant 曲库暂不可用"}
+    try:
+        if request_path.endswith("/status"):
+            result = catalog.status()
+        else:
+            query = urllib.parse.parse_qs(query_string, keep_blank_values=True)
+            search = query.get("q", [""])[0].strip()
+            try:
+                page = max(0, int(query.get("page", ["0"])[0]))
+                page_size = min(50, max(1, int(query.get("page_size", ["24"])[0])))
+            except ValueError:
+                page, page_size = 0, 24
+            result = catalog.library(search, page * page_size, page_size)
+            result = {"ok": True, "source": "music_assistant", **result,
+                      "page": page, "page_size": page_size}
+    except Exception as exc:
+        result = {"ok": False, "error": _music_assistant_library_error(exc)}
+    if not result.get("ok"):
+        # Catalog implementations may include upstream details; expose only the
+        # same safe, actionable message used by the library endpoint.
+        result = {"ok": False,
+                  "error": _music_assistant_library_error(result.get("error", ""))}
+    return (200 if result.get("ok") else 503), result
 
 # Small ASR truncations observed in spoken genre requests on RK3562.
 _VOICE_MUSIC_GENRE_ALIASES = {"轻音": "轻音乐"}
@@ -660,6 +693,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, "application/json; charset=utf-8",
                               json.dumps({"ok": True, **catalog.connection_settings()},
                                          ensure_ascii=False))
+        if request_path in ("/api/ma/library", "/api/ma/status"):
+            status, result = _music_assistant_get(
+                self.server, request_path,
+                urllib.parse.urlsplit(self.path).query)
+            return self._send(status, "application/json; charset=utf-8",
+                              json.dumps(result, ensure_ascii=False))
         if request_path == "/":
             page = pathlib.Path(__file__).with_name("music_ui.html").read_text(encoding="utf-8")
             return self._send(200, "text/html; charset=utf-8", page)
@@ -752,6 +791,44 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, "application/json; charset=utf-8",
                           json.dumps(result, ensure_ascii=False))
 
+    def _handle_ma_post(self, request_path):
+        """Handle Music Assistant playback requests on an authenticated UI API."""
+        request = self._read_json_request()
+        if isinstance(request, tuple):
+            return
+        if not isinstance(request, dict):
+            return self._send(400, "application/json; charset=utf-8",
+                              '{"ok":false,"error":"请求必须是 JSON 对象"}')
+        catalog = getattr(self.server, "ma_catalog", None)
+        if catalog is None:
+            return self._send(503, "application/json; charset=utf-8",
+                              '{"ok":false,"error":"Music Assistant 曲库暂不可用"}')
+        if request_path == "/api/ma/play":
+            uri = request.get("uri") if isinstance(request, dict) else None
+            if not isinstance(uri, str) or len(uri) > 512:
+                return self._send(400, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"MA 曲目无效"}')
+            with self.server.music_queue_lock:
+                stopped = self._voice_stop_current()
+                if not stopped.get("ok"):
+                    return self._send(503, "application/json; charset=utf-8",
+                                      json.dumps(stopped, ensure_ascii=False))
+                self.server.music_queue = self._empty_queue()
+                self._save_queue()
+                self._sync_music_activity()
+                result = catalog.play(uri)
+        else:
+            action = request.get("action") if isinstance(request, dict) else None
+            if action not in {"status", "pause", "resume", "stop", "next",
+                              "previous", "volume_set", "volume_up", "volume_down"}:
+                return self._send(400, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"不支持的 MA 播放操作"}')
+            with self.server.music_queue_lock:
+                result = catalog.control(action, volume=request.get("volume"))
+        status = 200 if result.get("ok") else 503
+        return self._send(status, "application/json; charset=utf-8",
+                          json.dumps(result, ensure_ascii=False))
+
     def do_POST(self):
         if self._reject_nonlocal_request():
             return
@@ -782,6 +859,8 @@ class Handler(BaseHTTPRequestHandler):
                                 f"SameSite=Strict; Max-Age=31536000{secure}")})
         if not local_pairing_rotate and not local_voice_control and not self._authorized():
             return
+        if request_path in ("/api/ma/play", "/api/ma/control"):
+            return self._handle_ma_post(request_path)
         if request_path == "/api/ma/config":
             request = self._read_json_request()
             if isinstance(request, tuple):
@@ -1614,29 +1693,9 @@ class LoopbackVoiceHandler(Handler):
             return self._send(200, "application/json", '{"ok":true}')
         request_path = urllib.parse.urlsplit(self.path).path
         if request_path in ("/api/ma/library", "/api/ma/status"):
-            catalog = getattr(self.server, "ma_catalog", None)
-            if catalog is None:
-                return self._send(503, "application/json; charset=utf-8",
-                                  '{"ok":false,"error":"Music Assistant 曲库暂不可用"}')
-            try:
-                if request_path.endswith("/status"):
-                    result = catalog.status()
-                else:
-                    query = urllib.parse.parse_qs(
-                        urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
-                    search = query.get("q", [""])[0].strip()
-                    try:
-                        page = max(0, int(query.get("page", ["0"])[0]))
-                        page_size = min(50, max(1, int(query.get("page_size", ["24"])[0])))
-                    except ValueError:
-                        page, page_size = 0, 24
-                    result = catalog.library(search, page * page_size, page_size)
-                    result = {"ok": True, "source": "music_assistant", **result,
-                              "page": page, "page_size": page_size}
-            except Exception as exc:
-                result = {"ok": False,
-                          "error": _music_assistant_library_error(exc)}
-            status = 200 if result.get("ok") else 503
+            status, result = _music_assistant_get(
+                self.server, request_path,
+                urllib.parse.urlsplit(self.path).query)
             return self._send(status, "application/json; charset=utf-8",
                               json.dumps(result, ensure_ascii=False))
         if urllib.parse.urlsplit(self.path).path == "/api/library":
@@ -1695,38 +1754,7 @@ class LoopbackVoiceHandler(Handler):
     def do_POST(self):
         request_path = urllib.parse.urlsplit(self.path).path
         if request_path in ("/api/ma/play", "/api/ma/control"):
-            request = self._read_json_request()
-            if isinstance(request, tuple):
-                return
-            catalog = getattr(self.server, "ma_catalog", None)
-            if catalog is None:
-                return self._send(503, "application/json; charset=utf-8",
-                                  '{"ok":false,"error":"Music Assistant 曲库暂不可用"}')
-            if request_path.endswith("/play"):
-                uri = request.get("uri") if isinstance(request, dict) else None
-                if not isinstance(uri, str) or len(uri) > 512:
-                    return self._send(400, "application/json; charset=utf-8",
-                                      '{"ok":false,"error":"MA 曲目无效"}')
-                with self.server.music_queue_lock:
-                    stopped = self._voice_stop_current()
-                    if not stopped.get("ok"):
-                        return self._send(503, "application/json; charset=utf-8",
-                                          json.dumps(stopped, ensure_ascii=False))
-                    self.server.music_queue = self._empty_queue()
-                    self._save_queue()
-                    self._sync_music_activity()
-                    result = catalog.play(uri)
-            else:
-                action = request.get("action") if isinstance(request, dict) else None
-                if action not in {"status", "pause", "resume", "stop", "next",
-                                  "previous", "volume_set", "volume_up", "volume_down"}:
-                    return self._send(400, "application/json; charset=utf-8",
-                                      '{"ok":false,"error":"不支持的 MA 播放操作"}')
-                with self.server.music_queue_lock:
-                    result = catalog.control(action, volume=request.get("volume"))
-            status = 200 if result.get("ok") else 503
-            return self._send(status, "application/json; charset=utf-8",
-                              json.dumps(result, ensure_ascii=False))
+            return self._handle_ma_post(request_path)
         if request_path != "/api/voice":
             return self._send(404, "application/json", '{"ok":false,"error":"not found"}')
         return super().do_POST()

@@ -200,6 +200,49 @@ class MusicUiHttpTests(unittest.TestCase):
         self.httpd.server_close()
         self.thread.join(timeout=2)
 
+    def test_paired_browser_ma_controls_are_served_by_main_music_ui(self):
+        pairing = PairingAuth(Path(self.tempdir.name) / "browser-pair-state.json",
+                              Path(self.tempdir.name) / "browser-pair-code.json")
+        paired = pairing.pair(pairing.code, "test browser", "127.0.0.1")
+        self.httpd.pairing_auth = pairing
+        unpaired_request = urllib.request.Request(
+            self.base + "/api/ma/control",
+            data=json.dumps({"action": "next"}).encode(),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            urllib.request.urlopen(unpaired_request, timeout=2)
+        self.assertEqual(raised.exception.code, 401)
+        self.assertEqual(self.httpd.ma_catalog.controls, [])
+
+        request = urllib.request.Request(
+            self.base + "/api/ma/control",
+            data=json.dumps({"action": "next"}).encode(),
+            headers={"Content-Type": "application/json",
+                     "Cookie": f"XiaoruiSession={paired['token']}"}, method="POST")
+        with urllib.request.urlopen(request, timeout=2) as response:
+            payload = json.loads(response.read())
+        self.assertTrue(payload["ok"])
+        self.assertEqual(self.httpd.ma_catalog.controls, [("next", None)])
+
+        play_request = urllib.request.Request(
+            self.base + "/api/ma/play",
+            data=json.dumps({"uri": "qqmusic://track/one"}).encode(),
+            headers={"Content-Type": "application/json",
+                     "Cookie": f"XiaoruiSession={paired['token']}"}, method="POST")
+        with urllib.request.urlopen(play_request, timeout=2) as response:
+            play_payload = json.loads(response.read())
+        self.assertTrue(play_payload["ok"])
+        self.assertEqual(self.httpd.ma_catalog.played, ["qqmusic://track/one"])
+
+        invalid_request = urllib.request.Request(
+            self.base + "/api/ma/control", data=b"[]",
+            headers={"Content-Type": "application/json",
+                     "Cookie": f"XiaoruiSession={paired['token']}"}, method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            urllib.request.urlopen(invalid_request, timeout=2)
+        self.assertEqual(raised.exception.code, 400)
+        self.assertEqual(self.httpd.ma_catalog.controls, [("next", None)])
+
     def test_serves_player_ui(self):
         with urllib.request.urlopen(self.base + "/", timeout=2) as response:
             page = response.read().decode("utf-8")
@@ -236,6 +279,18 @@ class MusicUiHttpTests(unittest.TestCase):
         self.assertIn('id="ma-playback-card"', page)
         self.assertIn("async function loadMaLibrary()", page)
         self.assertIn("async function loadMaStatus(force=false)", page)
+        self.assertIn("maControlError=''", page)
+        self.assertIn("控制失败：${e.message}", page)
+        self.assertNotIn("maPlayback.error=e.message", page)
+        self.assertIn("maStatusRefreshQueued=true", page)
+        self.assertIn("loadMaStatus(true);", page)
+        self.assertIn("function maStatusNeedsRetry()", page)
+        self.assertIn("function maOwnsQueue()", page)
+        self.assertIn("return !localActive&&maIsActive()", page)
+        self.assertIn("maStatusInFlight||!!maPlayback.error||!maPlayback.queue", page)
+        self.assertIn("if(maOwnsQueue())return maControl('next')", page)
+        self.assertIn("if(maOwnsQueue())return maControl('previous')", page)
+        self.assertIn("无法确认当前播放来源", page)
         self.assertIn("function renderMaPlayback()", page)
         self.assertIn("/api/ma/library?", page)
         self.assertIn("/api/ma/status", page)
@@ -255,6 +310,10 @@ class MusicUiHttpTests(unittest.TestCase):
         self.assertIn("queue.jump", page)
         self.assertIn("queue.remove", page)
         self.assertIn('id="connection-banner"', page)
+        self.assertIn("const CONTROLLER_FAILURE_THRESHOLD=3", page)
+        self.assertIn("页面保留最近状态并自动重试", page)
+        self.assertIn("Music Assistant 状态暂不可用，无法确认当前是否在播放", page)
+        self.assertIn("以下为最近一次读取结果，正在重试", page)
         self.assertIn("navigator.mediaSession", page)
         self.assertIn("正在播放", page)
         self.assertIn("const visible=sessions.filter(s=>['playing','paused','starting','unknown'].includes(s.state)", page)
@@ -539,6 +598,34 @@ class MusicUiHttpTests(unittest.TestCase):
         self.assertTrue(state["ok"])
         self.assertEqual(len(state["players"]), 2)
         self.assertIn("reconcile", state)
+
+    def test_public_music_ui_can_read_ma_library_and_active_playback(self):
+        self.httpd.ma_catalog.active = True
+
+        with urllib.request.urlopen(self.base + "/api/ma/status", timeout=2) as response:
+            status = json.loads(response.read())
+        self.assertTrue(status["ok"])
+        self.assertEqual(status["queue"]["state"], "playing")
+        self.assertEqual(status["queue"]["current_title"], "晴天")
+
+        with urllib.request.urlopen(self.base + "/api/ma/library?q=%E6%99%B4%E5%A4%A9&page=0&page_size=8",
+                                   timeout=2) as response:
+            library = json.loads(response.read())
+        self.assertTrue(library["ok"])
+        self.assertEqual(library["source"], "music_assistant")
+        self.assertEqual(library["tracks"][0]["title"], "晴天")
+
+    def test_public_ma_status_hides_upstream_authentication_details(self):
+        self.httpd.ma_catalog.status = mock.Mock(
+            side_effect=RuntimeError(
+                "The access token secret is invalid or has expired."))
+
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            urllib.request.urlopen(self.base + "/api/ma/status", timeout=2)
+        self.assertEqual(raised.exception.code, 503)
+        payload = json.loads(raised.exception.read())
+        self.assertIn("访问令牌无效或已过期", payload["error"])
+        self.assertNotIn("secret", payload["error"])
 
     def test_loopback_voice_endpoint_stays_separate_from_paired_browser_api(self):
         self.httpd.pairing_auth = PairingAuth(Path(self.tempdir.name) / "voice-pair-state.json",
