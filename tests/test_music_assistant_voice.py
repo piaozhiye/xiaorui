@@ -11,7 +11,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "board-server" / "pkg"))
 
 from core.utils.music_assistant import (browse, control, create_long_lived_token,
-                                        play_media, status_snapshot)  # noqa: E402
+                                        play_media, status_snapshot,
+                                        _get_config)  # noqa: E402
 from core.utils.snapcast_music import control as route_control, control_async  # noqa: E402
 
 
@@ -20,6 +21,8 @@ class FakeMAWebSocket:
         self.sent = []
         self.responses = []
         self.many_players = many_players
+        self.queue_elapsed_time = 35
+        self.queue_elapsed_updated = None
 
     def __enter__(self):
         return self
@@ -47,7 +50,9 @@ class FakeMAWebSocket:
                                         "duration": 269,
                                         "artists": [{"name": "周杰伦"}],
                                         "album": {"name": "叶惠美"}},
-                       "elapsed_time": 35, "current_index": 1, "queue_size": 4}]
+                       "elapsed_time": self.queue_elapsed_time,
+                       "elapsed_time_last_updated": self.queue_elapsed_updated,
+                       "current_index": 1, "queue_size": 4}]
         elif name == "providers":
             result = [{"instance_id": "qqmusic--account", "domain": "qqmusic", "type": "music", "available": True}]
         elif name == "music/search":
@@ -80,6 +85,7 @@ class MusicAssistantVoiceTests(unittest.TestCase):
             "XR_MA_URL": "", "XR_MA_USERNAME": "voice-user", "XR_MA_PASSWORD": "secret",
             "XR_MA_ACCESS_TOKEN": "", "XR_MA_PLAYER_ID": "", "XR_MA_PLAYER_NAME": "",
             "XR_MA_PROVIDER_DOMAIN": "",
+            "XR_MA_CREDENTIALS_FILE": "",
         })
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -90,6 +96,42 @@ class MusicAssistantVoiceTests(unittest.TestCase):
 
     def commands(self):
         return [item["command"] for item in self.ws.sent]
+
+    def test_ui_saved_credentials_override_stale_voice_environment(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ma-credentials.json"
+            path.write_text(json.dumps({
+                "base_url": "http://ma-ui.local:8095",
+                "access_token": "ui-managed-token",
+            }), encoding="utf-8")
+            path.chmod(0o600)
+            with patch.dict("os.environ", {
+                "XR_MA_CREDENTIALS_FILE": str(path),
+                "XR_MA_URL": "http://legacy-ma.local:8095",
+                "XR_MA_ACCESS_TOKEN": "stale-env-token",
+            }):
+                config = _get_config(self.conn)
+        self.assertEqual(config["url"], "http://ma-ui.local:8095")
+        self.assertEqual(config["token"], "ui-managed-token")
+
+    def test_ui_saved_credentials_require_private_file_permissions(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ma-credentials.json"
+            path.write_text(json.dumps({
+                "base_url": "http://ma-ui.local:8095",
+                "access_token": "ui-managed-token",
+            }), encoding="utf-8")
+            path.chmod(0o644)
+            with patch.dict("os.environ", {
+                "XR_MA_CREDENTIALS_FILE": str(path),
+                "XR_MA_URL": "http://legacy-ma.local:8095",
+                "XR_MA_ACCESS_TOKEN": "legacy-env-token",
+            }):
+                config = _get_config(self.conn)
+        self.assertEqual(config["url"], "http://legacy-ma.local:8095")
+        self.assertEqual(config["token"], "legacy-env-token")
 
     def test_setup_login_creates_a_named_long_lived_token(self):
         with patch("core.utils.music_assistant.websocket_connect", return_value=self.ws) as connect:
@@ -224,6 +266,27 @@ class MusicAssistantVoiceTests(unittest.TestCase):
         self.assertEqual(volume["response"], "音量调到34%了")
         set_volume = next(c for c in self.ws.sent if c["command"] == "players/cmd/volume_set")
         self.assertEqual(set_volume["args"], {"player_id": "snap-1", "volume_level": 34})
+
+    def test_previous_from_middle_of_track_skips_to_previous_track(self):
+        result = control(self.conn, "previous")
+        self.assertTrue(result["ok"])
+        previous_commands = [c for c in self.ws.sent
+                             if c["command"] == "player_queues/previous"]
+        # MA's first previous press restarts the current item after playback
+        # has progressed; the second press performs the requested track skip.
+        self.assertEqual(len(previous_commands), 2)
+        self.assertTrue(all(c["args"] == {"queue_id": "snap-1"}
+                            for c in previous_commands))
+
+    def test_previous_uses_updated_elapsed_time_at_restart_boundary(self):
+        self.ws.queue_elapsed_time = 4.8
+        self.ws.queue_elapsed_updated = 98.0
+        with patch("core.utils.music_assistant.time.time", return_value=100.0):
+            result = control(self.conn, "previous")
+        self.assertTrue(result["ok"])
+        previous_commands = [c for c in self.ws.sent
+                             if c["command"] == "player_queues/previous"]
+        self.assertEqual(len(previous_commands), 2)
 
     def test_transport_and_relative_volume_confirmations_are_short_and_specific(self):
         expected = {

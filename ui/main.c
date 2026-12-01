@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include <signal.h>
 #include <stdbool.h>
@@ -11,6 +12,9 @@
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
 
 #include <lvgl/src/extra/libs/freetype/lv_freetype.h>
 #include "third_party/lvgl/include/lvgl/src/extra/libs/qrcode/qrcodegen.h"
@@ -29,6 +33,15 @@ static lv_ft_info_t small_font;
 static const lv_font_t *tag_font;
 static lv_obj_t *conversation_page;
 static lv_obj_t *settings_page;
+static lv_obj_t *settings_pairing_card;
+static lv_obj_t *settings_ma_card;
+static lv_obj_t *settings_sound_card;
+static lv_obj_t *settings_device_card;
+static lv_obj_t *settings_ma_status;
+static lv_obj_t *settings_network_status;
+static lv_obj_t *settings_exit_button;
+static lv_obj_t *settings_exit_hint;
+static uint64_t settings_network_checked_ms;
 static lv_obj_t *music_page;
 static lv_obj_t *music_library_page;
 static lv_obj_t *app_header;
@@ -193,6 +206,9 @@ static int ui_level;
 static uint64_t started_ms;
 static uint64_t last_memory_ms;
 static uint64_t last_pairing_refresh_ms;
+static uint64_t pairing_request_started_ms;
+static bool pairing_request_pending;
+static char pairing_previous_payload[320];
 static int displayed_volume = -1;
 static int displayed_tts_gain = -1;
 static int displayed_speaking = -1;
@@ -549,7 +565,8 @@ static void set_music_timeline(const xr_music_status_t *status) {
         else
             lv_obj_add_state(music_progress_bar, LV_STATE_DISABLED);
     }
-    if (music_subtitle_label && (status->artist[0] || status->album[0])) {
+    if (music_subtitle_label &&
+        (status->artist[0] || status->album[0] || status->source[0])) {
         char metadata[XR_MUSIC_TEXT_CAP];
         if (status->artist[0] && status->album[0]) {
             if (music_current_ma)
@@ -558,9 +575,16 @@ static void set_music_timeline(const xr_music_status_t *status) {
             else
                 snprintf(metadata, sizeof(metadata), "%.110s  ·  %.110s",
                          status->artist, status->album);
-        } else if (music_current_ma) {
+        } else if (music_current_ma && status->artist[0]) {
             snprintf(metadata, sizeof(metadata), "MA · %.190s",
-                     status->artist[0] ? status->artist : status->album);
+                     status->artist);
+        } else if (music_current_ma && status->album[0] &&
+                   strcmp(status->album, status->title) != 0) {
+            snprintf(metadata, sizeof(metadata), "MA · %.190s", status->album);
+        } else if (music_current_ma && status->source[0]) {
+            snprintf(metadata, sizeof(metadata), "%.190s", status->source);
+        } else if (music_current_ma) {
+            snprintf(metadata, sizeof(metadata), "MA · %.190s", status->album);
         } else {
             snprintf(metadata, sizeof(metadata), "%s",
                      status->artist[0] ? status->artist : status->album);
@@ -691,7 +715,15 @@ static bool music_status_has_transition_track(const xr_music_status_t *status) {
 static bool music_status_should_use_ma(const xr_music_status_t *ma_status,
                                       const xr_music_status_t *local_status,
                                       bool ma_fresh, bool ma_was_selected) {
+    /* Local playback owns the display while it is actually playing. A
+     * paused local queue must not mask a newly playing MA session. */
+    if (music_status_is_active(local_status) &&
+        strcmp(local_status->state, "playing") == 0) return false;
     if (ma_fresh && music_status_is_active(ma_status)) return true;
+    /* Keep a selected MA queue through its bounded empty-state hold even
+     * when a paused local queue is still available underneath it. */
+    if (ma_fresh && ma_was_selected &&
+        music_status_has_transition_track(ma_status)) return true;
     if (music_status_is_active(local_status)) return false;
     return ma_fresh && ma_was_selected;
 }
@@ -1660,6 +1692,7 @@ static void pairing_refresh(lv_event_t *event) {
     if (fd < 0 && errno != EEXIST) {
         pairing_set_layout(false);
         lv_label_set_text(pairing_code_label, "刷新失败，请检查音乐服务状态");
+        lv_label_set_text(pairing_url_label, "稍后点“生成扫码配对码”重试");
         return;
     }
     if (fd >= 0) {
@@ -1672,9 +1705,25 @@ static void pairing_refresh(lv_event_t *event) {
             return;
         }
     }
+    if (!pairing_request_pending)
+        snprintf(pairing_previous_payload, sizeof(pairing_previous_payload), "%s",
+                 displayed_pairing_payload);
+    pairing_request_pending = true;
+    pairing_request_started_ms = monotonic_ms();
     displayed_pairing_payload[0] = '\0';
     pairing_set_layout(false);
     lv_label_set_text(pairing_code_label, "正在生成新的配对码…");
+    lv_label_set_text(pairing_url_label, "生成后自动显示，请稍候");
+}
+
+static void pairing_show_pending(uint64_t now_ms) {
+    pairing_set_layout(false);
+    bool timeout = now_ms >= pairing_request_started_ms &&
+                   now_ms - pairing_request_started_ms >= 15000;
+    lv_label_set_text(pairing_code_label, timeout ? "生成超时，请重试" :
+                                                   "正在生成新的配对码…");
+    lv_label_set_text(pairing_url_label, timeout ? "点“生成扫码配对码”重试" :
+                                                  "生成后自动显示，请稍候");
 }
 
 static void refresh_pairing_info(uint64_t now_ms) {
@@ -1682,6 +1731,7 @@ static void refresh_pairing_info(uint64_t now_ms) {
     last_pairing_refresh_ms = now_ms;
     FILE *file = pairing_info_path[0] ? fopen(pairing_info_path, "r") : NULL;
     if (!file) {
+        if (pairing_request_pending) { pairing_show_pending(now_ms); return; }
         pairing_set_layout(false);
         lv_label_set_text(pairing_code_label, "音乐服务未启动或未开启扫码配对");
         lv_label_set_text(pairing_url_label, "启动音乐服务后，此处会显示连接二维码");
@@ -1693,6 +1743,7 @@ static void refresh_pairing_info(uint64_t now_ms) {
                             fgets(created_text, sizeof(created_text), file);
     fclose(file);
     if (!info_valid) {
+        if (pairing_request_pending) { pairing_show_pending(now_ms); return; }
         pairing_set_layout(false);
         lv_label_set_text(pairing_code_label, "配对信息文件格式无效");
         return;
@@ -1703,6 +1754,7 @@ static void refresh_pairing_info(uint64_t now_ms) {
     const double now = (double)time(NULL);
     if (strlen(code) != 8 || strspn(code, "0123456789") != 8 || created <= 0 ||
         now < created || now - created >= 900 || !url[0]) {
+        if (pairing_request_pending) { pairing_show_pending(now_ms); return; }
         displayed_pairing_payload[0] = '\0';
         pairing_set_layout(false);
         lv_label_set_text(pairing_code_label, "当前没有有效配对码");
@@ -1711,6 +1763,12 @@ static void refresh_pairing_info(uint64_t now_ms) {
     }
     char payload[sizeof(displayed_pairing_payload)];
     snprintf(payload, sizeof(payload), "%s/?pair=%s", url, code);
+    if (pairing_request_pending &&
+        !strcmp(payload, pairing_previous_payload)) {
+        pairing_show_pending(now_ms);
+        return;
+    }
+    pairing_request_pending = false;
     if (strcmp(payload, displayed_pairing_payload) && !pairing_qr_update(payload)) {
         pairing_set_layout(false);
         lv_label_set_text(pairing_code_label, "二维码生成失败，请检查设备访问地址");
@@ -1975,24 +2033,77 @@ static void build_conversation(lv_obj_t *screen) {
     lv_obj_set_pos(answer_label, 26, 52);
     lv_obj_set_width(answer_label, 884);
 }
+static bool settings_has_lan_address(const struct ifaddrs *interfaces) {
+    for (const struct ifaddrs *entry = interfaces; entry; entry = entry->ifa_next) {
+        /* Container-only interfaces do not establish phone LAN reachability. */
+        if (entry->ifa_name && (!strncmp(entry->ifa_name, "docker", 6) ||
+            !strncmp(entry->ifa_name, "veth", 4) ||
+            !strncmp(entry->ifa_name, "br-", 3))) continue;
+        if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_INET ||
+            !(entry->ifa_flags & IFF_UP) || !(entry->ifa_flags & IFF_RUNNING) ||
+            (entry->ifa_flags & IFF_LOOPBACK)) continue;
+        const struct sockaddr_in *address = (const struct sockaddr_in *)entry->ifa_addr;
+        uint32_t host = ntohl(address->sin_addr.s_addr);
+        if (host && (host >> 24) != 127 && (host >> 16) != 0xa9fe)
+            return true;
+    }
+    return false;
+}
+
+static void refresh_settings_network(uint64_t now_ms) {
+    if (!settings_network_status || !settings_visible ||
+        (settings_network_checked_ms && now_ms - settings_network_checked_ms < 5000))
+        return;
+    settings_network_checked_ms = now_ms;
+    struct ifaddrs *interfaces = NULL;
+    int result = getifaddrs(&interfaces);
+    bool online = result == 0 && settings_has_lan_address(interfaces);
+    if (interfaces) freeifaddrs(interfaces);
+    const char *text = result != 0 ? "暂时无法读取网络状态" :
+                       online ? "已接入局域网" : "未接入局域网，请检查连接";
+    if (strcmp(lv_label_get_text(settings_network_status), text))
+        lv_label_set_text(settings_network_status, text);
+    lv_obj_set_style_text_color(settings_network_status,
+        lv_color_hex(online ? 0x82c6b0 : 0xe5ae76), 0);
+}
+
+static void refresh_settings_ma(uint64_t now_ms) {
+    if (!settings_ma_status) return;
+    pthread_mutex_lock(&music_ma_cache_mutex);
+    bool online = music_ma_status_cache_ready &&
+                  now_ms - music_ma_cache_updated_ms <= 6000;
+    pthread_mutex_unlock(&music_ma_cache_mutex);
+    const char *text = online ? "已连接 · 板端 Music Assistant 在线"
+                              : "暂不可用 · 等待 Music Assistant 连接";
+    if (strcmp(lv_label_get_text(settings_ma_status), text)) {
+        lv_label_set_text(settings_ma_status, text);
+        lv_obj_set_style_text_color(settings_ma_status,
+            lv_color_hex(online ? 0x82c6b0 : 0xe5ae76), 0);
+    }
+}
+
 static void build_settings(lv_obj_t *screen) {
     settings_page = panel(screen, 0, 185, 1080, 1450, 0x131b28, 0);
     lv_obj_add_flag(settings_page, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(settings_page, LV_DIR_VER);
+    lv_obj_set_style_pad_bottom(settings_page, 32, 0);
     label(settings_page, "把小瑞调到刚刚好", 74, 16, 950, large_font.font, 0xf2f0e8);
-    label(settings_page, "触摸控制与语音主链路相互独立",
+    label(settings_page, "连接手机、调整声音，查看设备状态",
           76, 105, 920, body_font.font, 0x8ca5aa);
-    lv_obj_t *card = panel(settings_page, 64, 240, 952, 560, 0x1b2939, 28);
+    lv_obj_t *card = panel(settings_page, 64, 960, 952, 590, 0x1b2939, 28);
+    settings_sound_card = card;
     accent_card(card, 0xe5ae76);
-    label(card, "音量控制", 40, 22, 850, title_font.font, 0xdce5e4);
-    lv_obj_t *master_section = panel(card, 20, 76, 912, 202, 0x222e3d, 22);
+    label(card, "声音", 40, 22, 850, title_font.font, 0xdce5e4);
+    lv_obj_t *master_section = panel(card, 20, 76, 912, 248, 0x222e3d, 22);
     accent_card(master_section, 0xf0b36f);
-    label(master_section, "音乐与提示音 · 主音量", 24, 12, 840,
+    label(master_section, "音乐音量", 24, 12, 840,
           body_font.font, 0xf1d2a1);
-    volume_label = label(master_section, "等待连接", 24, 47, 800,
+    label(master_section, "调整当前设备的音乐播放音量", 24, 58,
+          840, tag_font, 0xa9a8bd);
+    volume_label = label(master_section, "等待连接", 24, 100, 800,
                          body_font.font, 0x82c6b0);
     volume_slider = lv_slider_create(master_section);
-    lv_obj_set_pos(volume_slider, 28, 91);
+    lv_obj_set_pos(volume_slider, 28, 154);
     lv_obj_set_size(volume_slider, 820, 20);
     lv_slider_set_range(volume_slider, 10, 100);
     lv_obj_set_style_bg_color(volume_slider, lv_color_hex(0x274346), LV_PART_MAIN);
@@ -2002,20 +2113,20 @@ static void build_settings(lv_obj_t *screen) {
     lv_obj_set_style_bg_color(volume_slider, lv_color_hex(0xc9f7e7), LV_PART_KNOB);
     lv_obj_add_event_cb(volume_slider, volume_changed, LV_EVENT_RELEASED, NULL);
     lv_obj_add_state(volume_slider, LV_STATE_DISABLED);
-    label(master_section, "10", 28, 128, 120, tag_font, 0x8c9eaa);
-    label(master_section, "50", 430, 128, 120, tag_font, 0x8c9eaa);
-    label(master_section, "100", 790, 128, 120, tag_font, 0x8c9eaa);
+    label(master_section, "10", 28, 194, 120, tag_font, 0x8c9eaa);
+    label(master_section, "50", 430, 194, 120, tag_font, 0x8c9eaa);
+    label(master_section, "100", 790, 194, 120, tag_font, 0x8c9eaa);
 
-    lv_obj_t *voice_section = panel(card, 20, 292, 912, 248, 0x252b3b, 22);
+    lv_obj_t *voice_section = panel(card, 20, 334, 912, 248, 0x252b3b, 22);
     accent_card(voice_section, 0xb59ce8);
     label(voice_section, "小瑞语音音量", 24, 12, 840,
           body_font.font, 0xd2c4f0);
-    label(voice_section, "单独调整唤醒回应、语音回答和提示音", 24, 48,
+    label(voice_section, "单独调整唤醒回应、语音回答和提示音", 24, 58,
           840, tag_font, 0xa9a8bd);
-    tts_volume_label = label(voice_section, "读取语音音量…", 24, 82, 800,
+    tts_volume_label = label(voice_section, "读取语音音量…", 24, 100, 800,
                              body_font.font, 0xe4cb91);
     tts_volume_slider = lv_slider_create(voice_section);
-    lv_obj_set_pos(tts_volume_slider, 28, 128);
+    lv_obj_set_pos(tts_volume_slider, 28, 154);
     lv_obj_set_size(tts_volume_slider, 820, 20);
     lv_slider_set_range(tts_volume_slider, 10, 100);
     lv_obj_set_style_bg_color(tts_volume_slider, lv_color_hex(0x274346), LV_PART_MAIN);
@@ -2025,12 +2136,13 @@ static void build_settings(lv_obj_t *screen) {
     lv_obj_set_style_bg_color(tts_volume_slider, lv_color_hex(0xffedbd), LV_PART_KNOB);
     lv_obj_add_event_cb(tts_volume_slider, tts_volume_changed, LV_EVENT_RELEASED, NULL);
     lv_obj_add_state(tts_volume_slider, LV_STATE_DISABLED);
-    label(voice_section, "10", 28, 168, 120, tag_font, 0x8c9eaa);
-    label(voice_section, "55", 430, 168, 120, tag_font, 0x8c9eaa);
-    label(voice_section, "100", 790, 168, 120, tag_font, 0x8c9eaa);
-    lv_obj_t *pairing = panel(settings_page, 64, 830, 952, 470, 0x202c3c, 28);
+    label(voice_section, "10", 28, 194, 120, tag_font, 0x8c9eaa);
+    label(voice_section, "55", 430, 194, 120, tag_font, 0x8c9eaa);
+    label(voice_section, "100", 790, 194, 120, tag_font, 0x8c9eaa);
+    lv_obj_t *pairing = panel(settings_page, 64, 180, 952, 470, 0x202c3c, 28);
+    settings_pairing_card = pairing;
     accent_card(pairing, 0x70b9d1);
-    label(pairing, "手机扫码连接音乐", 40, 24, 800, title_font.font, 0xdce5e4);
+    label(pairing, "手机连接与控制", 40, 24, 800, title_font.font, 0xdce5e4);
     pairing_qr_canvas = lv_canvas_create(pairing);
     lv_canvas_set_buffer(pairing_qr_canvas, pairing_qr_pixels, PAIRING_QR_SIZE,
                          PAIRING_QR_SIZE, LV_IMG_CF_TRUE_COLOR);
@@ -2040,30 +2152,45 @@ static void build_settings(lv_obj_t *screen) {
                                560, body_font.font, 0x82c6b0);
     pairing_url_label = label(pairing, "", 340, 166, 560, tag_font, 0x8ca5aa);
     pairing_hint_label = label(pairing,
-          "手机连接同一局域网后扫码；确认绑定即可控制音乐。",
+          "扫码后进入小瑞音乐控制；手机需连接同一局域网。",
           340, 220, 560, tag_font, 0x8ca5aa);
     pairing_refresh_button = button(pairing, "生成扫码配对码", 340, 300, 540,
                                      pairing_refresh, NULL);
     pairing_set_layout(false);
     (void)pairing_refresh_button;
 
-    lv_obj_t *details = panel(settings_page, 64, 1330, 952, 470, 0x1b2939, 28);
+    settings_ma_card = panel(settings_page, 64, 680, 952, 250, 0x232c3e, 28);
+    accent_card(settings_ma_card, 0xf0b36f);
+    label(settings_ma_card, "Music Assistant", 40, 24, 850,
+          title_font.font, 0xf1d2a1);
+    settings_ma_status = label(settings_ma_card, "正在检查板端服务…", 40, 88,
+                               872, body_font.font, 0x82c6b0);
+    label(settings_ma_card,
+          "手机端控制入口：扫描上方二维码进入小瑞音乐控制，\n"
+          "在曲库中选择 Music Assistant，浏览歌曲并控制播放。",
+          40, 146, 872, tag_font, 0xa9b5c5);
+    refresh_settings_ma(monotonic_ms());
+
+    lv_obj_t *details = panel(settings_page, 64, 1580, 952, 550, 0x1b2939, 28);
+    settings_device_card = details;
     accent_card(details, 0xb59ce8);
-    label(details, "设备与连接", 40, 38, 800, title_font.font, 0xdce5e4);
-    label(details, "语音服务", 40, 120, 280, body_font.font, 0x8ca5aa);
-    service_label = label(details, "未连接", 320, 120, 560, body_font.font, 0x82c6b0);
-    label(details, "语音状态", 40, 185, 280, body_font.font, 0x8ca5aa);
-    detail_volume = label(details, "--", 320, 185, 560, body_font.font, 0x82c6b0);
-    diagnostics_toggle = button(details, "显示运行信息", 40, 252, 360,
+    label(details, "设备与维护", 40, 38, 800, title_font.font, 0xdce5e4);
+    label(details, "网络连接", 40, 110, 280, body_font.font, 0x8ca5aa);
+    settings_network_status = label(details, "正在检查网络…", 320, 110, 560, body_font.font, 0x82c6b0);
+    label(details, "语音服务", 40, 180, 280, body_font.font, 0x8ca5aa);
+    service_label = label(details, "未连接", 320, 180, 560, body_font.font, 0x82c6b0);
+    label(details, "语音状态", 40, 245, 280, body_font.font, 0x8ca5aa);
+    detail_volume = label(details, "--", 320, 245, 560, body_font.font, 0x82c6b0);
+    diagnostics_toggle = button(details, "显示运行信息", 40, 312, 360,
                                 toggle_diagnostics, NULL);
     lv_obj_set_height(diagnostics_toggle, 72);
-    memory_caption = label(details, "界面内存", 40, 334, 280, body_font.font, 0x8ca5aa);
-    memory_label = label(details, "--", 320, 334, 560, body_font.font, 0x82c6b0);
+    memory_caption = label(details, "界面内存", 40, 394, 280, body_font.font, 0x8ca5aa);
+    memory_label = label(details, "--", 320, 394, 560, body_font.font, 0x82c6b0);
     /* 将技术指标收在可选详情中，普通使用时设置页只显示服务状态。 */
-    uptime_caption = label(details, "运行时长", 40, 386, 280, body_font.font, 0x8ca5aa);
-    uptime_label = label(details, "--", 320, 386, 560, body_font.font, 0x82c6b0);
+    uptime_caption = label(details, "运行时长", 40, 446, 280, body_font.font, 0x8ca5aa);
+    uptime_label = label(details, "--", 320, 446, 560, body_font.font, 0x82c6b0);
     platform_label = label(details, "RK3562 · LVGL / Wayland",
-                           40, 432, 880, tag_font, 0x7f9ea0);
+                           40, 492, 880, tag_font, 0x7f9ea0);
     lv_obj_add_flag(memory_caption, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(memory_label, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(uptime_caption, LV_OBJ_FLAG_HIDDEN);
@@ -2071,11 +2198,12 @@ static void build_settings(lv_obj_t *screen) {
     lv_obj_add_flag(platform_label, LV_OBJ_FLAG_HIDDEN);
     label(settings_page, "连接中断时控制会自动禁用，"
           "不影响语音程序继续运行。",
-          76, 1830, 900, body_font.font, 0x8ca5aa);
-    lv_obj_t *exit = button(settings_page, "退出小瑞", 64, 1890, 952, exit_ui, NULL);
+          76, 2160, 900, body_font.font, 0x8ca5aa);
+    lv_obj_t *exit = button(settings_page, "退出小瑞", 64, 2260, 952, exit_ui, NULL);
+    settings_exit_button = exit;
     exit_caption = lv_obj_get_child(exit, 0);
-    label(settings_page, "退出后回到系统界面，语音服务与 NPU 一并释放。",
-          76, 2000, 900, body_font.font, 0x8ca5aa);
+    settings_exit_hint = label(settings_page, "退出后回到系统界面，语音服务与 NPU 一并释放。",
+          76, 2370, 900, body_font.font, 0x8ca5aa);
     lv_obj_add_flag(settings_page, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -2500,6 +2628,8 @@ static void refresh(lv_timer_t *timer) {
     refresh_music(now_ms);
     refresh_header();
     refresh_pairing_info(now_ms);
+    refresh_settings_ma(now_ms);
+    refresh_settings_network(now_ms);
     bool available = !demo && xr_ui_client_connected(now_ms);
     if (available != connected)
     {
@@ -2679,7 +2809,7 @@ static void refresh(lv_timer_t *timer) {
         !lv_obj_has_flag(conversation_page, LV_OBJ_FLAG_HIDDEN))
         update_home_soundscape(wave_level, wave_level > 0 ? now_ms : 0);
     if (service_label) {
-        const char *service = connected ? "已连接 · 本机 IPC" : "未连接";
+        const char *service = connected ? "已连接 · 可以随时唤醒" : "未连接 · 正在重试";
         if (strcmp(lv_label_get_text(service_label), service))
             lv_label_set_text(service_label, service);
     }

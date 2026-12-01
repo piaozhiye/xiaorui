@@ -374,7 +374,125 @@ static void test_answer_scroll(void) {
     assert(answer_follow);
 }
 
+static void test_settings_network_addresses(void) {
+    union { struct sockaddr address; struct sockaddr_in ipv4; } ip = {
+        .ipv4 = {.sin_family = AF_INET}};
+    struct ifaddrs entry = {.ifa_addr = &ip.address,
+        .ifa_flags = IFF_UP | IFF_RUNNING};
+    ip.ipv4.sin_addr.s_addr = htonl(0xc0000201); /* RFC 5737 fixture, never a device URL. */
+    assert(settings_has_lan_address(&entry));
+    entry.ifa_name = "docker0";
+    assert(!settings_has_lan_address(&entry));
+    entry.ifa_name = "veth-fixture";
+    assert(!settings_has_lan_address(&entry));
+    entry.ifa_name = "br-container";
+    assert(!settings_has_lan_address(&entry));
+    entry.ifa_name = "wlan0";
+    assert(settings_has_lan_address(&entry));
+    entry.ifa_flags |= IFF_LOOPBACK;
+    assert(!settings_has_lan_address(&entry));
+    entry.ifa_flags = IFF_UP;
+    assert(!settings_has_lan_address(&entry));
+    entry.ifa_flags |= IFF_RUNNING;
+    ip.ipv4.sin_addr.s_addr = htonl(0x7f000001);
+    assert(!settings_has_lan_address(&entry));
+    ip.ipv4.sin_addr.s_addr = htonl(0xa9fe0101);
+    assert(!settings_has_lan_address(&entry));
+    ip.ipv4.sin_addr.s_addr = 0;
+    assert(!settings_has_lan_address(&entry));
+    assert(!settings_has_lan_address(NULL));
+}
+
+static void write_pairing_fixture(const char *code, long age) {
+    FILE *file = fopen(pairing_info_path, "w");
+    assert(file);
+    fprintf(file, "https://xiaorui-fixture.invalid:8765\n%s\n%ld\n",
+            code, (long)time(NULL) - age);
+    assert(fclose(file) == 0);
+}
+
+static void test_settings_pairing_lifecycle(void) {
+    char directory[] = "/tmp/xr-settings-pairing-XXXXXX";
+    assert(mkdtemp(directory));
+    snprintf(pairing_info_path, sizeof(pairing_info_path), "%s/info", directory);
+    snprintf(pairing_rotate_path, sizeof(pairing_rotate_path), "%s/rotate", directory);
+    write_pairing_fixture("12345678", 0);
+    last_pairing_refresh_ms = 0;
+    refresh_pairing_info(20000);
+    assert(!lv_obj_has_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN));
+    assert(strstr(displayed_pairing_payload, ".invalid:8765/?pair=12345678"));
+    lv_obj_update_layout(settings_page);
+    lv_area_t qr, text, refresh;
+    lv_obj_get_coords(pairing_qr_canvas, &qr);
+    lv_obj_get_coords(pairing_code_label, &text);
+    lv_obj_get_coords(pairing_refresh_button, &refresh);
+    assert(qr.x2 + 24 < text.x1);
+    assert(lv_obj_get_width(pairing_refresh_button) >= 72);
+    assert(lv_obj_get_height(pairing_refresh_button) >= 72);
+    lv_point_t point = {.x = (refresh.x1 + refresh.x2) / 2,
+                        .y = (refresh.y1 + refresh.y2) / 2};
+    assert(lv_obj_hit_test(pairing_refresh_button, &point));
+    music_ma_status_cache_ready = true;
+    music_ma_cache_updated_ms = 20000;
+    refresh_settings_ma(20001);
+    const char *valid_snapshot = getenv("XR_UI_SETTINGS_VALID_SNAPSHOT");
+    if (valid_snapshot) {
+        lv_refr_now(NULL);
+        assert(xr_display_dump(valid_snapshot) == 0);
+    }
+    unsigned children = lv_obj_get_child_cnt(settings_page);
+    lv_event_send(pairing_refresh_button, LV_EVENT_CLICKED, NULL);
+    assert(pairing_request_pending);
+    assert(lv_obj_has_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN));
+    assert(strstr(lv_label_get_text(pairing_code_label), "正在生成"));
+    assert(!strstr(lv_label_get_text(pairing_url_label), ".invalid"));
+    const char *pending_snapshot = getenv("XR_UI_SETTINGS_PENDING_SNAPSHOT");
+    if (pending_snapshot) {
+        lv_refr_now(NULL);
+        assert(xr_display_dump(pending_snapshot) == 0);
+    }
+    uint64_t request = pairing_request_started_ms;
+    last_pairing_refresh_ms = 0;
+    refresh_pairing_info(request + 1000);
+    assert(lv_obj_has_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN));
+    assert(strstr(lv_label_get_text(pairing_code_label), "正在生成"));
+    /* The old code may expire while its replacement is still pending. */
+    write_pairing_fixture("12345678", 901);
+    refresh_pairing_info(request + 2000);
+    assert(pairing_request_pending);
+    assert(strstr(lv_label_get_text(pairing_code_label), "正在生成"));
+    assert(lv_obj_has_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN));
+    refresh_pairing_info(request + 16000);
+    assert(strstr(lv_label_get_text(pairing_code_label), "超时"));
+    assert(lv_obj_has_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN));
+    lv_event_send(pairing_refresh_button, LV_EVENT_CLICKED, NULL);
+    assert(strstr(lv_label_get_text(pairing_code_label), "正在生成"));
+    write_pairing_fixture("87654321", 0);
+    last_pairing_refresh_ms = 0;
+    refresh_pairing_info(pairing_request_started_ms + 1000);
+    assert(!pairing_request_pending);
+    assert(!lv_obj_has_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN));
+    assert(strstr(displayed_pairing_payload, "87654321"));
+    write_pairing_fixture("87654321", 901);
+    last_pairing_refresh_ms = 0;
+    refresh_pairing_info(30000);
+    assert(lv_obj_has_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN));
+    assert(strstr(lv_label_get_text(pairing_code_label), "没有有效"));
+    assert(!strstr(lv_label_get_text(pairing_url_label), ".invalid"));
+    refresh_settings_ma(27001);
+    const char *expired_snapshot = getenv("XR_UI_SETTINGS_EXPIRED_SNAPSHOT");
+    if (expired_snapshot) {
+        lv_refr_now(NULL);
+        assert(xr_display_dump(expired_snapshot) == 0);
+    }
+    assert(children == lv_obj_get_child_cnt(settings_page));
+    assert(unlink(pairing_info_path) == 0);
+    assert(unlink(pairing_rotate_path) == 0);
+    assert(rmdir(directory) == 0);
+}
+
 static void test_settings_stays_inside_navigation_footer(void) {
+    test_settings_network_addresses();
     const char *font_path = getenv("XR_UI_TEST_FONT");
     assert(font_path);
     assert(lv_freetype_init(4, 4, 4 * 1024 * 1024));
@@ -385,7 +503,55 @@ static void test_settings_stays_inside_navigation_footer(void) {
     caption_font = title_font.font;
     tag_font = body_font.font;
     build_ui();
+    lv_obj_clear_flag(settings_page, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_update_layout(settings_page);
     assert(volume_label && tts_volume_label);
+    set_active_navigation(2);
+    assert(lv_obj_get_y(volume_label) + lv_obj_get_height(volume_label) <
+           lv_obj_get_y(volume_slider));
+    assert(lv_obj_get_y(tts_volume_label) + lv_obj_get_height(tts_volume_label) <
+           lv_obj_get_y(tts_volume_slider));
+
+    assert(settings_network_status && settings_exit_button && settings_exit_hint);
+    assert(settings_pairing_card && settings_ma_card && settings_sound_card &&
+           settings_device_card && settings_ma_status);
+    assert(!strcmp(lv_label_get_text(lv_obj_get_child(settings_pairing_card, 0)),
+                   "手机连接与控制"));
+    assert(lv_obj_get_y(settings_pairing_card) < lv_obj_get_y(settings_ma_card));
+    assert(lv_obj_get_y(settings_ma_card) < lv_obj_get_y(settings_sound_card));
+    assert(lv_obj_get_y(settings_sound_card) < lv_obj_get_y(settings_device_card));
+    assert(lv_obj_get_y(settings_pairing_card) + lv_obj_get_height(settings_pairing_card)
+           <= lv_obj_get_y(settings_ma_card));
+    assert(lv_obj_get_y(settings_ma_card) + lv_obj_get_height(settings_ma_card)
+           <= lv_obj_get_y(settings_sound_card));
+    assert(lv_obj_get_y(settings_sound_card) + lv_obj_get_height(settings_sound_card)
+           <= lv_obj_get_y(settings_device_card));
+    assert(lv_obj_get_width(volume_slider) == lv_obj_get_width(tts_volume_slider));
+    assert(lv_obj_get_height(volume_slider) == lv_obj_get_height(tts_volume_slider));
+    assert(lv_obj_get_height(lv_obj_get_parent(volume_label)) ==
+           lv_obj_get_height(lv_obj_get_parent(tts_volume_label)));
+    music_ma_status_cache_ready = false;
+    refresh_settings_ma(10000);
+    assert(strstr(lv_label_get_text(settings_ma_status), "暂不可用"));
+    music_ma_status_cache_ready = true;
+    music_ma_cache_updated_ms = 10000;
+    refresh_settings_ma(10001);
+    assert(strstr(lv_label_get_text(settings_ma_status), "已连接"));
+    refresh_settings_ma(17001);
+    assert(strstr(lv_label_get_text(settings_ma_status), "暂不可用"));
+    snprintf(pairing_info_path, sizeof(pairing_info_path),
+             "/missing-xr-settings-test/pairing-info");
+    last_pairing_refresh_ms = 0;
+    refresh_pairing_info(10000);
+    assert(strstr(lv_label_get_text(pairing_code_label), "未启动"));
+    assert(lv_obj_has_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN));
+    snprintf(pairing_rotate_path, sizeof(pairing_rotate_path),
+             "/missing-xr-settings-test/rotate-request");
+    pairing_refresh(NULL);
+    assert(strstr(lv_label_get_text(pairing_code_label), "刷新失败"));
+    assert(lv_obj_has_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN));
+    test_settings_pairing_lifecycle();
+
     assert(lv_obj_get_parent(volume_label) != lv_obj_get_parent(tts_volume_label));
     lv_obj_clear_flag(settings_page, LV_OBJ_FLAG_HIDDEN);
     lv_obj_update_layout(settings_page);
@@ -394,8 +560,40 @@ static void test_settings_stays_inside_navigation_footer(void) {
     assert(lv_obj_get_height(settings_page) == 1450);
     assert(lv_obj_has_flag(settings_page, LV_OBJ_FLAG_SCROLLABLE));
     assert(lv_obj_get_scroll_bottom(settings_page) > 0);
+    lv_area_t viewport, footer;
+    lv_obj_get_coords(settings_page, &viewport);
+    lv_obj_get_coords(navigation_bar, &footer);
+    assert(viewport.y2 < footer.y1);
+    const char *snapshot = getenv("XR_UI_SETTINGS_SNAPSHOT");
+    if (snapshot) {
+        lv_obj_scroll_to_y(settings_page, 0, LV_ANIM_OFF);
+        lv_obj_update_layout(settings_page);
+        lv_refr_now(NULL);
+        assert(xr_display_dump(snapshot) == 0);
+    }
+
     lv_obj_scroll_to_y(settings_page, LV_COORD_MAX, LV_ANIM_OFF);
     assert(lv_obj_get_scroll_y(settings_page) > 0);
+    lv_area_t device;
+    lv_obj_get_coords(settings_device_card, &device);
+    assert(device.y2 <= viewport.y2);
+    lv_area_t exit_area, exit_hint;
+    lv_obj_get_coords(settings_exit_button, &exit_area);
+    lv_obj_get_coords(settings_exit_hint, &exit_hint);
+    assert(exit_area.y1 >= viewport.y1 && exit_area.y2 < viewport.y2);
+    assert(exit_hint.y1 > exit_area.y2 && exit_hint.y2 <= viewport.y2 - 24);
+    assert(exit_hint.y2 < footer.y1);
+    assert(lv_obj_get_height(settings_exit_button) >= 72);
+    assert(lv_obj_has_flag(settings_exit_button, LV_OBJ_FLAG_CLICKABLE));
+    lv_point_t exit_point = {.x = (exit_area.x1 + exit_area.x2) / 2,
+                            .y = (exit_area.y1 + exit_area.y2) / 2};
+    assert(lv_obj_hit_test(settings_exit_button, &exit_point));
+    const char *bottom_snapshot = getenv("XR_UI_SETTINGS_BOTTOM_SNAPSHOT");
+    if (bottom_snapshot) {
+        lv_refr_now(NULL);
+        assert(xr_display_dump(bottom_snapshot) == 0);
+    }
+
 }
 
 static void *library_response_server(void *unused) {
@@ -497,7 +695,89 @@ static void test_degraded_exit(void) {
     assert(interrupted);
 }
 
+static int ma_timeout_listener;
+
+static void *ma_timeout_server(void *unused) {
+    (void)unused;
+    int client = accept(ma_timeout_listener, NULL, NULL);
+    assert(client >= 0);
+    char request[1024] = {0};
+    assert(recv(client, request, sizeof(request) - 1, 0) > 0);
+    assert(strstr(request, "GET /api/ma/status "));
+    /* Exceed the production MA client's 500 ms read timeout. */
+    const struct timespec delay = {.tv_sec = 0, .tv_nsec = 650000000};
+    nanosleep(&delay, NULL);
+    pthread_mutex_lock(&music_ma_cache_mutex);
+    music_ma_status_thread_stop = true;
+    pthread_mutex_unlock(&music_ma_cache_mutex);
+    close(client);
+    return NULL;
+}
+
+static void test_ma_timeout_preserves_fresh_cache(void) {
+    ma_timeout_listener = socket(AF_INET, SOCK_STREAM, 0);
+    assert(ma_timeout_listener >= 0);
+    struct sockaddr_in address = {.sin_family = AF_INET,
+        .sin_addr.s_addr = htonl(INADDR_LOOPBACK), .sin_port = 0};
+    assert(bind(ma_timeout_listener, (struct sockaddr *)&address, sizeof(address)) == 0);
+    assert(listen(ma_timeout_listener, 1) == 0);
+    socklen_t length = sizeof(address);
+    assert(getsockname(ma_timeout_listener, (struct sockaddr *)&address, &length) == 0);
+    char port[16];
+    snprintf(port, sizeof(port), "%u", ntohs(address.sin_port));
+    assert(setenv("XR_MUSIC_CONTROL_PORT", port, 1) == 0);
+    music_ma_status_thread_stop = false;
+    music_ma_status_cache_ready = true;
+    music_ma_cached_status = (xr_music_status_t){.state = "playing",
+        .title = "缓存中的 MA 歌曲"};
+    music_ma_cache_updated_ms = monotonic_ms();
+    uint64_t original_update = music_ma_cache_updated_ms;
+    pthread_t server, worker;
+    assert(pthread_create(&server, NULL, ma_timeout_server, NULL) == 0);
+    assert(pthread_create(&worker, NULL, music_ma_status_worker, NULL) == 0);
+    assert(pthread_join(server, NULL) == 0);
+    assert(pthread_join(worker, NULL) == 0);
+    assert(music_ma_status_cache_ready);
+    assert(music_ma_cache_updated_ms == original_update);
+    assert(!strcmp(music_ma_cached_status.title, "缓存中的 MA 歌曲"));
+    xr_music_status_t empty_local = {.state = "idle"};
+    bool fresh = monotonic_ms() - music_ma_cache_updated_ms <= 6000;
+    assert(fresh);
+    assert(music_status_should_use_ma(&music_ma_cached_status, &empty_local, fresh, true));
+    assert(!music_status_should_use_ma(&music_ma_cached_status, &empty_local, false, true));
+    close(ma_timeout_listener);
+    unsetenv("XR_MUSIC_CONTROL_PORT");
+    music_ma_status_thread_stop = false;
+    music_ma_status_cache_ready = false;
+    music_ma_cache_updated_ms = 0;
+}
+
+static void test_ma_empty_transition_sequences(void) {
+    static const char *empty_states[] = {"idle", "starting", "stopped"};
+    for (size_t index = 0; index < sizeof(empty_states) / sizeof(empty_states[0]); ++index) {
+        xr_music_status_t empty = {0};
+        snprintf(empty.state, sizeof(empty.state), "%s", empty_states[index]);
+        uint64_t started = 0;
+        xr_music_status_t first = music_status_hold_transition(NULL, &empty, &started, 1000);
+        assert(!first.title[0] && started == 0);
+        xr_music_status_t previous = {.state = "playing", .title = "上一首",
+            .artist = "原歌手", .position_seconds = 42, .has_position = 1};
+        xr_music_status_t held = music_status_hold_transition(&previous, &empty, &started, 2000);
+        assert(!strcmp(held.title, "上一首") && !strcmp(held.artist, "原歌手"));
+        assert(!strcmp(held.state, "starting") && held.position_seconds == 42);
+        held = music_status_hold_transition(&held, &empty, &started, 5999);
+        assert(!strcmp(held.title, "上一首"));
+        xr_music_status_t next = {.state = "playing", .title = "新歌曲"};
+        xr_music_status_t switched = music_status_hold_transition(&held, &next, &started, 6000);
+        assert(!strcmp(switched.title, "新歌曲") && started == 0);
+        held = music_status_hold_transition(&switched, &empty, &started, 7000);
+        held = music_status_hold_transition(&held, &empty, &started, 11000);
+        assert(!held.title[0] && !strcmp(held.state, empty.state));
+    }
+}
+
 static void test_native_music_page(void) {
+    test_ma_timeout_preserves_fresh_cache();
     const char *font_path = getenv("XR_UI_TEST_FONT");
     assert(font_path);
     assert(lv_freetype_init(4, 4, 4 * 1024 * 1024));
@@ -570,6 +850,32 @@ static void test_native_music_page(void) {
     assert(!strcmp(lv_label_get_text(music_home_state_label), "准备就绪"));
     assert(lv_obj_has_state(music_toggle_button, LV_STATE_DISABLED));
     assert(!lv_obj_has_state(music_volume_slider, LV_STATE_DISABLED));
+    music_current_ma = true;
+    xr_music_status_t old_ma = {.state = "playing", .title = "切歌前"};
+    uint64_t ma_transition = 0;
+    static const char *ma_empty_states[] = {"idle", "starting", "stopped"};
+    for (size_t index = 0; index < 3; ++index) {
+        xr_music_status_t empty = {0};
+        snprintf(empty.state, sizeof(empty.state), "%s", ma_empty_states[index]);
+        xr_music_status_t held = music_status_hold_transition(&old_ma, &empty,
+                                                              &ma_transition, 1000);
+        xr_music_status_t paused_local = {.state = "paused", .title = "本地暂停曲目"};
+        bool use_ma = music_status_should_use_ma(&held, &paused_local, true, true);
+        assert(use_ma);
+        apply_music_status_to_ui(use_ma ? &held : &paused_local);
+        assert(!strcmp(lv_label_get_text(music_title_label), "切歌前"));
+        assert(!strcmp(lv_label_get_text(music_home_state_label), "正在启动"));
+    }
+    xr_music_status_t new_ma = {.state = "playing", .title = "切歌后"};
+    new_ma = music_status_hold_transition(&old_ma, &new_ma, &ma_transition, 2000);
+    apply_music_status_to_ui(&new_ma);
+    assert(!strcmp(lv_label_get_text(music_title_label), "切歌后"));
+    xr_music_status_t stopped_ma = {.state = "stopped"};
+    old_ma = music_status_hold_transition(&new_ma, &stopped_ma, &ma_transition, 3000);
+    stopped_ma = music_status_hold_transition(&old_ma, &stopped_ma, &ma_transition, 7000);
+    apply_music_status_to_ui(&stopped_ma);
+    assert(!strcmp(lv_label_get_text(music_title_label), "还没有选择歌曲"));
+    music_current_ma = false;
     xr_music_status_t now_playing = {
         .state = "playing", .title = "晨光", .artist = "小瑞", .album = "清晨",
         .position_seconds = 65.5, .duration_seconds = 125.5,
@@ -596,6 +902,15 @@ static void test_native_music_page(void) {
     apply_music_status_to_ui(&now_playing);
     assert(!lv_obj_has_state(music_progress_bar, LV_STATE_DISABLED));
     assert(!strcmp(lv_label_get_text(music_subtitle_label), "小瑞  ·  清晨"));
+    music_current_ma = true;
+    xr_music_status_t ma_without_artist = {
+        .state = "playing", .title = "Friends", .album = "Friends",
+        .source = "QQ 音乐",
+    };
+    set_music_session_display("Friends，正在播放", true);
+    set_music_timeline(&ma_without_artist);
+    assert(!strcmp(lv_label_get_text(music_subtitle_label), "QQ 音乐"));
+    music_current_ma = false;
     now_playing.has_position = 0;
     set_music_timeline(&now_playing);
     assert(!strcmp(lv_label_get_text(music_elapsed_label), "--:--"));
@@ -756,9 +1071,22 @@ static void test_settings_diagnostics_collapsed(void) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
+    test_ma_empty_transition_sequences();
     xr_music_status_t ma_status = {.state = "playing", .title = "MA 歌曲"};
     xr_music_status_t local_status = {.state = "playing", .title = "旧本地歌曲"};
+    assert(!music_status_should_use_ma(&ma_status, &local_status, true, false));
+    snprintf(local_status.state, sizeof(local_status.state), "paused");
     assert(music_status_should_use_ma(&ma_status, &local_status, true, false));
+    assert(!music_status_should_use_ma(&ma_status, &local_status, false, true));
+    xr_music_status_t empty_ma = {.state = "idle"};
+    uint64_t held_transition_started = 0;
+    xr_music_status_t held_transition = music_status_hold_transition(
+        &ma_status, &empty_ma, &held_transition_started, 1000);
+    assert(music_status_should_use_ma(&held_transition, &local_status, true, true));
+    assert(!music_status_should_use_ma(&held_transition, &local_status, false, true));
+    assert(!music_status_should_use_ma(&held_transition, &local_status, true, false));
+    snprintf(local_status.state, sizeof(local_status.state), "playing");
+    assert(!music_status_should_use_ma(&held_transition, &local_status, true, true));
     ma_status.state[0] = 'i';
     ma_status.state[1] = 'd';
     ma_status.state[2] = 'l';

@@ -252,6 +252,7 @@ static int music_status_from_path(const char *path, xr_music_status_t *status)
     (void)copy_json_string(json, "current_title", status->title, sizeof(status->title));
     (void)copy_json_string(json, "current_artist", status->artist, sizeof(status->artist));
     (void)copy_json_string(json, "current_album", status->album, sizeof(status->album));
+    (void)copy_json_string(json, "source", status->source, sizeof(status->source));
     (void)copy_json_string(json, "error", status->error, sizeof(status->error));
     double number = 0.0;
     int parsed = copy_json_number(json, "position_seconds", &number);

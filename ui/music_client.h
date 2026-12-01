@@ -21,6 +21,7 @@ typedef struct {
     char title[XR_MUSIC_TEXT_CAP];
     char artist[XR_MUSIC_TEXT_CAP];
     char album[XR_MUSIC_TEXT_CAP];
+    char source[96];
     char error[XR_MUSIC_TEXT_CAP];
     double position_seconds;
     double position_updated_at;

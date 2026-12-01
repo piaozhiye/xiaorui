@@ -10,6 +10,7 @@ import json
 import os
 import random
 import re
+import stat
 import time
 from urllib.parse import urlsplit, urlunsplit
 
@@ -31,16 +32,58 @@ class MusicAssistantError(RuntimeError):
     pass
 
 
+def _ui_managed_config():
+    """Read the private MA credentials saved by the device's music UI.
+
+    Voice control and the library UI must use the same token. Environment
+    variables remain a fallback for installations without UI-managed setup.
+    """
+    path = os.environ.get("XR_MA_CREDENTIALS_FILE", "").strip() or (
+        "/data/xiaorui/snapcast/music-state/private/ma-credentials.json")
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = None
+    try:
+        descriptor = os.open(path, flags)
+        metadata = os.fstat(descriptor)
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.geteuid()
+                or stat.S_IMODE(metadata.st_mode) != 0o600):
+            os.close(descriptor)
+            descriptor = None
+            return {}
+        file = os.fdopen(descriptor, "r", encoding="utf-8")
+        descriptor = None
+        with file:
+            data = json.load(file)
+    except (OSError, ValueError, TypeError):
+        return {}
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+    if not isinstance(data, dict):
+        return {}
+    result = {}
+    for key, maximum in (("base_url", 512), ("access_token", 4096)):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip() and len(value) <= maximum:
+            result[key] = value.strip()
+    return result
+
+
 def _get_config(conn):
     plugins = getattr(conn, "config", {}).get("plugins", {})
     plugin = plugins.get("music_assistant", {}) if isinstance(plugins, dict) else {}
     if not isinstance(plugin, dict):
         plugin = {}
+    saved = _ui_managed_config()
     prefer_plugin = bool(plugin.get("_prefer_plugin_config"))
     def setting(env_name, plugin_name):
         configured = str(plugin.get(plugin_name, ""))
         environment = os.environ.get(env_name, "")
-        return (configured or environment) if prefer_plugin else (environment or configured)
+        if prefer_plugin:
+            return configured or saved.get(plugin_name, "") or environment
+        if plugin_name in saved:
+            return saved[plugin_name]
+        return environment or configured
     return {
         "url": setting("XR_MA_URL", "base_url").strip(),
         "username": setting("XR_MA_USERNAME", "username"),
@@ -459,7 +502,28 @@ def control(conn, action, *, query=None, volume=None):
                 })
                 response = "音量调大了" if action == "volume_up" else "音量调小了"
                 return {"ok": True, "response": response}
-            ma.command(f"player_queues/{action}", {"queue_id": queue_id})
+            if action == "previous":
+                # Music Assistant interprets PREVIOUS as “restart this track”
+                # once playback has progressed past its restart threshold. A
+                # spoken “上一首” should skip the current item, so follow that
+                # restart with one more previous command in this case.
+                try:
+                    elapsed = float(queue.get("elapsed_time", 0) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    elapsed = 0
+                if str(queue.get("state", "")).lower() == "playing":
+                    try:
+                        updated_at = float(queue.get("elapsed_time_last_updated"))
+                    except (TypeError, ValueError, OverflowError):
+                        updated_at = 0
+                    now = time.time()
+                    if updated_at > 0 and updated_at <= now:
+                        elapsed += now - updated_at
+                repeat = 2 if elapsed > 5 else 1
+                for _ in range(repeat):
+                    ma.command("player_queues/previous", {"queue_id": queue_id})
+            else:
+                ma.command(f"player_queues/{action}", {"queue_id": queue_id})
             responses = {"pause": "好，暂停了", "resume": "好，继续播放",
                          "stop": "好，音乐停了", "next": "好，切到下一首了",
                          "previous": "好，切到上一首了"}
