@@ -218,12 +218,12 @@ static int displayed_tts_gain = -1;
 static int displayed_speaking = -1;
 static char displayed_question[256];
 static char displayed_answer[XR_UI_ANSWER_CAPACITY];
-#define PAIRING_QR_SIZE 260
+#define PAIRING_QR_SIZE 210
 static lv_color_t pairing_qr_pixels[PAIRING_QR_SIZE * PAIRING_QR_SIZE];
 static char displayed_pairing_payload[320];
 static char pairing_info_path[512];
 static char pairing_rotate_path[512];
-#define SETTINGS_MA_QR_SIZE 176
+#define SETTINGS_MA_QR_SIZE PAIRING_QR_SIZE
 static lv_color_t settings_ma_qr_pixels[SETTINGS_MA_QR_SIZE * SETTINGS_MA_QR_SIZE];
 static char settings_ma_qr_payload[320];
 
@@ -1701,32 +1701,32 @@ static void pairing_set_layout(bool show_qr) {
         return;
     if (show_qr) {
         lv_obj_clear_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_pos(pairing_code_label, 340, 102);
-        lv_obj_set_width(pairing_code_label, 560);
+        lv_obj_set_pos(pairing_code_label, 290, 84);
+        lv_obj_set_width(pairing_code_label, 620);
         lv_obj_set_style_text_align(pairing_code_label, LV_TEXT_ALIGN_LEFT, 0);
-        lv_obj_set_pos(pairing_url_label, 340, 166);
-        lv_obj_set_width(pairing_url_label, 560);
+        lv_obj_set_pos(pairing_url_label, 290, 140);
+        lv_obj_set_width(pairing_url_label, 620);
         lv_obj_set_style_text_align(pairing_url_label, LV_TEXT_ALIGN_LEFT, 0);
-        lv_obj_set_pos(pairing_hint_label, 340, 220);
-        lv_obj_set_width(pairing_hint_label, 560);
+        lv_obj_set_pos(pairing_hint_label, 290, 184);
+        lv_obj_set_width(pairing_hint_label, 620);
         lv_obj_set_style_text_align(pairing_hint_label, LV_TEXT_ALIGN_LEFT, 0);
         if (pairing_refresh_button) {
-            lv_obj_set_pos(pairing_refresh_button, 340, 300);
-            lv_obj_set_width(pairing_refresh_button, 540);
+            lv_obj_set_pos(pairing_refresh_button, 290, 246);
+            lv_obj_set_width(pairing_refresh_button, 620);
         }
     } else {
         lv_obj_add_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_pos(pairing_code_label, 40, 104);
+        lv_obj_set_pos(pairing_code_label, 40, 84);
         lv_obj_set_width(pairing_code_label, 872);
         lv_obj_set_style_text_align(pairing_code_label, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_pos(pairing_url_label, 40, 166);
+        lv_obj_set_pos(pairing_url_label, 40, 140);
         lv_obj_set_width(pairing_url_label, 872);
         lv_obj_set_style_text_align(pairing_url_label, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_pos(pairing_hint_label, 40, 224);
+        lv_obj_set_pos(pairing_hint_label, 40, 184);
         lv_obj_set_width(pairing_hint_label, 872);
         lv_obj_set_style_text_align(pairing_hint_label, LV_TEXT_ALIGN_CENTER, 0);
         if (pairing_refresh_button) {
-            lv_obj_set_pos(pairing_refresh_button, 206, 310);
+            lv_obj_set_pos(pairing_refresh_button, 206, 246);
             lv_obj_set_width(pairing_refresh_button, 540);
         }
     }
@@ -2272,27 +2272,27 @@ static void build_settings(lv_obj_t *screen) {
     label(voice_section, "10", 28, 194, 120, tag_font, 0x8c9eaa);
     label(voice_section, "55", 430, 194, 120, tag_font, 0x8c9eaa);
     label(voice_section, "100", 790, 194, 120, tag_font, 0x8c9eaa);
-    lv_obj_t *pairing = panel(settings_page, 64, 180, 952, 470, 0x202c3c, 28);
+    lv_obj_t *pairing = panel(settings_page, 64, 180, 952, 360, 0x202c3c, 28);
     settings_pairing_card = pairing;
     accent_card(pairing, 0x70b9d1);
     label(pairing, "手机连接与控制", 40, 24, 800, title_font.font, 0xdce5e4);
     pairing_qr_canvas = lv_canvas_create(pairing);
     lv_canvas_set_buffer(pairing_qr_canvas, pairing_qr_pixels, PAIRING_QR_SIZE,
                          PAIRING_QR_SIZE, LV_IMG_CF_TRUE_COLOR);
-    lv_obj_set_pos(pairing_qr_canvas, 40, 92);
+    lv_obj_set_pos(pairing_qr_canvas, 40, 88);
     lv_obj_add_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN);
-    pairing_code_label = label(pairing, "正在读取音乐服务配对状态…", 340, 102,
-                               560, body_font.font, 0x82c6b0);
-    pairing_url_label = label(pairing, "", 340, 166, 560, tag_font, 0x8ca5aa);
+    pairing_code_label = label(pairing, "正在读取音乐服务配对状态…", 290, 84,
+                               620, body_font.font, 0x82c6b0);
+    pairing_url_label = label(pairing, "", 290, 140, 620, tag_font, 0x8ca5aa);
     pairing_hint_label = label(pairing,
-          "扫码后进入小瑞音乐控制；手机需连接同一局域网。",
-          340, 220, 560, tag_font, 0x8ca5aa);
-    pairing_refresh_button = button(pairing, "生成扫码配对码", 340, 300, 540,
+          "扫码进入小瑞音乐；手机需与设备同网。",
+          290, 184, 620, tag_font, 0x8ca5aa);
+    pairing_refresh_button = button(pairing, "生成扫码配对码", 290, 246, 620,
                                      pairing_refresh, NULL);
     pairing_set_layout(false);
     (void)pairing_refresh_button;
 
-    settings_ma_card = panel(settings_page, 64, 680, 952, 250, 0x232c3e, 28);
+    settings_ma_card = panel(settings_page, 64, 560, 952, 360, 0x232c3e, 28);
     accent_card(settings_ma_card, 0xf0b36f);
     label(settings_ma_card, "Music Assistant", 40, 24, 850,
           title_font.font, 0xf1d2a1);
@@ -2300,16 +2300,16 @@ static void build_settings(lv_obj_t *screen) {
     lv_canvas_set_buffer(settings_ma_qr_canvas, settings_ma_qr_pixels,
                          SETTINGS_MA_QR_SIZE, SETTINGS_MA_QR_SIZE,
                          LV_IMG_CF_TRUE_COLOR);
-    lv_obj_set_pos(settings_ma_qr_canvas, 36, 62);
+    lv_obj_set_pos(settings_ma_qr_canvas, 40, 88);
     lv_obj_add_flag(settings_ma_qr_canvas, LV_OBJ_FLAG_HIDDEN);
-    settings_ma_status = label(settings_ma_card, "正在检查板端服务…", 250, 72,
-                               650, body_font.font, 0x82c6b0);
+    settings_ma_status = label(settings_ma_card, "正在检查板端服务…", 290, 84,
+                               620, body_font.font, 0x82c6b0);
     label(settings_ma_card,
           "手机扫码打开 MA 网页曲库与音乐源管理，\n"
           "请让手机和小瑞连接同一局域网。",
-          250, 120, 650, tag_font, 0xa9b5c5);
+          290, 140, 620, tag_font, 0xa9b5c5);
     settings_ma_url_label = label(settings_ma_card, "等待服务和局域网就绪…",
-                                   250, 206, 650, tag_font, 0xf0b36f);
+                                   290, 246, 620, tag_font, 0xf0b36f);
     refresh_settings_ma(monotonic_ms());
 
     lv_obj_t *details = panel(settings_page, 64, 1580, 952, 550, 0x1b2939, 28);
@@ -2609,7 +2609,6 @@ static void build_music_library_page(lv_obj_t *screen) {
     button(music_empty_card, "刷新曲库", 42, 264, 340, open_music_library, NULL);
     lv_obj_clear_flag(music_empty_card, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_move_foreground(music_empty_card);
-    button(music_library_page, "正在播放", 748, 1378, 250, show_music_player, NULL);
 }
 
 static void refresh_music(uint64_t now_ms) {

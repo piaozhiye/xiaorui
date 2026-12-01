@@ -476,11 +476,13 @@ static void test_settings_pairing_lifecycle(void) {
     assert(!lv_obj_has_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN));
     assert(strstr(displayed_pairing_payload, ".invalid:8765/?pair=12345678"));
     lv_obj_update_layout(settings_page);
-    lv_area_t qr, text, refresh;
+    lv_area_t qr, text, hint, refresh;
     lv_obj_get_coords(pairing_qr_canvas, &qr);
     lv_obj_get_coords(pairing_code_label, &text);
+    lv_obj_get_coords(pairing_hint_label, &hint);
     lv_obj_get_coords(pairing_refresh_button, &refresh);
     assert(qr.x2 + 24 < text.x1);
+    assert(hint.y2 < refresh.y1);
     assert(lv_obj_get_width(pairing_refresh_button) >= 72);
     assert(lv_obj_get_height(pairing_refresh_button) >= 72);
     lv_point_t point = {.x = (refresh.x1 + refresh.x2) / 2,
@@ -569,6 +571,21 @@ static void test_settings_stays_inside_navigation_footer(void) {
     assert(settings_network_status && settings_exit_button && settings_exit_hint);
     assert(settings_pairing_card && settings_ma_card && settings_sound_card &&
            settings_device_card && settings_ma_status);
+    assert(lv_obj_get_width(pairing_qr_canvas) ==
+           lv_obj_get_width(settings_ma_qr_canvas));
+    assert(lv_obj_get_height(pairing_qr_canvas) ==
+           lv_obj_get_height(settings_ma_qr_canvas));
+    assert(lv_obj_get_height(settings_pairing_card) ==
+           lv_obj_get_height(settings_ma_card));
+    lv_area_t pairing_qr_area, ma_qr_area, pairing_card_area, ma_card_area;
+    lv_obj_get_coords(pairing_qr_canvas, &pairing_qr_area);
+    lv_obj_get_coords(settings_ma_qr_canvas, &ma_qr_area);
+    lv_obj_get_coords(settings_pairing_card, &pairing_card_area);
+    lv_obj_get_coords(settings_ma_card, &ma_card_area);
+    assert(pairing_qr_area.x1 - pairing_card_area.x1 ==
+           ma_qr_area.x1 - ma_card_area.x1);
+    assert(pairing_qr_area.y1 - pairing_card_area.y1 ==
+           ma_qr_area.y1 - ma_card_area.y1);
     test_settings_ma_web_qr();
     assert(!strcmp(lv_label_get_text(lv_obj_get_child(settings_pairing_card, 0)),
                    "手机连接与控制"));
@@ -705,6 +722,7 @@ static void test_library_surfaces_track_duration_and_count(void) {
     caption_font = title_font.font;
     tag_font = body_font.font;
     build_ui();
+    assert(!find_label(music_library_page, "正在播放"));
 
     delayed_seek_listener = socket(AF_INET, SOCK_STREAM, 0);
     assert(delayed_seek_listener >= 0);
@@ -1113,8 +1131,8 @@ static void test_settings_diagnostics_collapsed(void) {
     assert(lv_obj_has_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN));
     pairing_set_layout(true);
     lv_obj_update_layout(settings_page);
-    assert(lv_obj_get_x(pairing_code_label) == 340);
-    assert(lv_obj_get_width(pairing_code_label) == 560);
+    assert(lv_obj_get_x(pairing_code_label) == 290);
+    assert(lv_obj_get_width(pairing_code_label) == 620);
     assert(!lv_obj_has_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN));
     pairing_set_layout(false);
     assert(diagnostics_toggle && memory_caption && memory_label &&
