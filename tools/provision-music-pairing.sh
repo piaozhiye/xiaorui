@@ -1,5 +1,5 @@
 #!/bin/sh
-# Generate a private local CA and provision HTTPS + one-time QR pairing on an
+# Optional: generate a private local CA and provision HTTPS + one-time QR pairing on an
 # RK3562 Snapcast music server. The CA private key stays on the provisioning PC.
 set -eu
 
@@ -129,6 +129,7 @@ hostname = sys.argv[2]
 settings = {
     "XR_MUSIC_UI": "1",
     "XR_MUSIC_UI_BIND": "0.0.0.0",
+    "XR_MUSIC_UI_TLS_MODE": "https",
     "XR_MUSIC_UI_TLS_CERT": "/data/xiaorui/snapcast/tls/music-ui.crt",
     "XR_MUSIC_UI_TLS_KEY": "/data/xiaorui/snapcast/tls/music-ui.key",
     "XR_MUSIC_UI_PAIRING_STATE": "/data/xiaorui/snapcast/music-state/pairing.json",

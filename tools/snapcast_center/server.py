@@ -1824,13 +1824,10 @@ def main():
         parser.error("--pairing-code-file 必须与 --pairing-state-file 一起设置")
     if args.pairing_state_file and args.access_password_file:
         parser.error("配对认证与 Basic 口令认证不能同时启用")
-    if remote_bind and not (args.tls_cert and args.tls_key
-                            and (args.access_password_file or args.pairing_state_file)):
-        parser.error("局域网绑定必须配置 HTTPS，并启用口令文件或配对认证")
+    if remote_bind and not (args.access_password_file or args.pairing_state_file):
+        parser.error("局域网绑定必须启用口令文件或配对认证")
     if remote_bind and not args.allowed_hosts.strip():
         parser.error("局域网绑定必须配置 --allowed-hosts，防止 DNS rebinding")
-    if remote_bind and args.public_url and not args.public_url.startswith("https://"):
-        parser.error("局域网公开地址必须使用 HTTPS")
     if args.public_url:
         try:
             public = urllib.parse.urlsplit(args.public_url)

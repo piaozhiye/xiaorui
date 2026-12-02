@@ -7,6 +7,7 @@ import sys
 import threading
 import tempfile
 import subprocess
+import time
 import unittest
 from unittest import mock
 import urllib.request
@@ -578,6 +579,11 @@ class MusicUiHttpTests(unittest.TestCase):
         self.assertEqual(rotated.code, 200)
         new_code = json.loads(rotated.read())["code"]
         self.assertNotEqual(code, new_code)
+        rotated.close()
+        second_device = post("/api/pair", {"code": new_code, "name": "other"})
+        self.assertEqual(second_device.code, 200)
+        second_device.close()
+        self.assertEqual(len(self.httpd.pairing_auth.devices()), 2)
 
     def test_allows_only_explicit_hosts_when_not_loopback_host(self):
         self.httpd.music_allowed_hosts = {"speaker.example"}
@@ -1658,13 +1664,31 @@ class MusicUiHttpTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             normalize_host("speaker.example:8765")
 
-    def test_server_refuses_lan_bind_without_tls_and_authentication(self):
+    def test_server_refuses_lan_bind_without_authentication(self):
         script = ROOT / "tools" / "snapcast_center" / "server.py"
         result = subprocess.run([sys.executable, str(script), "--bind", "0.0.0.0",
                                  "--port", "0"], capture_output=True, text=True, timeout=3)
         self.assertEqual(result.returncode, 2)
-        self.assertIn("HTTPS", result.stderr)
         self.assertIn("口令文件或配对认证", result.stderr)
+
+    def test_server_allows_http_lan_bind_with_pairing_and_host_allowlist(self):
+        script = ROOT / "tools" / "snapcast_center" / "server.py"
+        with tempfile.TemporaryDirectory() as temp:
+            state_path = Path(temp) / "pairing.json"
+            music_root = Path(temp) / "music"
+            music_root.mkdir()
+            process = subprocess.Popen(
+                [sys.executable, str(script), "--bind", "0.0.0.0", "--port", "0",
+                 "--pairing-state-file", str(state_path), "--allowed-hosts",
+                 "speaker.local", "--public-url", "http://speaker.local:8765",
+                 "--music-root", str(music_root)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                time.sleep(0.3)
+                self.assertIsNone(process.poll(), "HTTP pairing server exited during startup")
+            finally:
+                process.terminate()
+                process.communicate(timeout=3)
 
     def test_server_rejects_public_url_with_non_root_path(self):
         script = ROOT / "tools" / "snapcast_center" / "server.py"
