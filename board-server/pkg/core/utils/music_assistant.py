@@ -256,6 +256,16 @@ def _provider_ids(ma, domain):
     return matches
 
 
+def _is_loopback_player(player):
+    info = player.get("device_info")
+    if not isinstance(info, dict):
+        return False
+    ip = info.get("ip_address")
+    if not ip and isinstance(info.get("identifiers"), dict):
+        ip = info["identifiers"].get("ip_address")
+    return str(ip or "").strip() in ("127.0.0.1", "::1")
+
+
 def _select_player(ma, cfg):
     players = [p for p in _as_items(ma.command("players/all")) if isinstance(p, dict)
                and p.get("available", True)
@@ -276,7 +286,11 @@ def _select_player(ma, cfg):
         if len(active) == 1:
             players = active
         else:
-            raise MusicAssistantError("找到多个 Snapcast 播放设备，请设置 XR_MA_PLAYER_NAME")
+            local = [p for p in players if _is_loopback_player(p)]
+            if len(local) == 1:
+                players = local
+            else:
+                raise MusicAssistantError("找到多个 Snapcast 播放设备，请设置 XR_MA_PLAYER_NAME")
     player = players[0]
     player_id = player.get("player_id")
     # A player's active queue is not guaranteed to be its default queue. This

@@ -430,6 +430,33 @@ class MusicAssistantVoiceTests(unittest.TestCase):
         self.assertTrue(third["ok"])
         self.assertEqual(sum(1 for c in self.ws.sent if c["command"] == "auth"), 2)
 
+    def test_select_player_prefers_loopback_snapcast_when_multiple_idle_boards_connected(self):
+        from core.utils.music_assistant import _select_player
+
+        class FakeMA:
+            def command(self, name, args=None):
+                if name == "players/all":
+                    return [
+                        {"player_id": "ma_peer", "name": "rk3562-buildroot",
+                         "provider": "snapcast", "available": True,
+                         "device_info": {"ip_address": "192.0.2.41"}},
+                        {"player_id": "ma_local", "name": "rk3562-buildroot",
+                         "provider": "snapcast", "available": True,
+                         "device_info": {"ip_address": "127.0.0.1"}},
+                    ]
+                if name == "player_queues/all":
+                    return [
+                        {"queue_id": "ma_peer", "player_id": "ma_peer", "state": "idle"},
+                        {"queue_id": "ma_local", "player_id": "ma_local", "state": "idle"},
+                    ]
+                if name == "player_queues/get_active_queue":
+                    return {"queue_id": args["player_id"], "state": "idle"}
+                return []
+
+        player, queue = _select_player(FakeMA(), {"player_id": "", "player_name": ""})
+        self.assertEqual(player["player_id"], "ma_local")
+        self.assertEqual(queue["queue_id"], "ma_local")
+
 
 if __name__ == "__main__":
     unittest.main()
