@@ -442,7 +442,8 @@ static void *player_thread(void *arg) {
             continue;
         }
         size_t voice_take = voice_avail < take ? voice_avail : take;
-        size_t music_take = (music_on && music_avail) ? take : 0;
+        size_t music_take = (music_on && music_avail)
+                          ? (music_avail < take ? music_avail : take) : 0;
         for (size_t i = 0; i < take; ++i) {
             voice_tmp[i] = 0;
             music_tmp[i] = 0;
