@@ -53,9 +53,46 @@ static struct {
     unsigned int touch_count;
     lv_area_t dirty;
     bool dirty_valid;
+    int width;
+    int height;
+    size_t frame_bytes;
+    int pending_width;
+    int pending_height;
+    bool resize_pending;
+    bool lvgl_ready;
+    lv_disp_t *disp;
+    lv_disp_drv_t disp_drv;
+    lv_disp_draw_buf_t draw_buf;
+    xr_display_resize_cb_t resize_cb;
 } port;
 
-static const size_t frame_bytes = XR_UI_WIDTH * XR_UI_HEIGHT * sizeof(uint32_t);
+static int initial_width = XR_UI_WIDTH;
+static int initial_height = XR_UI_HEIGHT;
+static xr_display_resize_cb_t initial_resize_cb = NULL;
+
+void xr_display_set_initial_size(int width, int height) {
+    if (width >= 480 && width <= 4096 && height >= 480 && height <= 4096) {
+        initial_width = width;
+        initial_height = height;
+    }
+}
+
+void xr_display_set_resize_cb(xr_display_resize_cb_t cb) {
+    initial_resize_cb = cb;
+    port.resize_cb = cb;
+}
+
+int xr_display_width(void) {
+    return port.width > 0 ? port.width : initial_width;
+}
+
+int xr_display_height(void) {
+    return port.height > 0 ? port.height : initial_height;
+}
+
+bool xr_display_is_landscape(void) {
+    return xr_display_width() > xr_display_height();
+}
 
 static void rect_union(lv_area_t *target, bool *valid, const lv_area_t *area) {
     if (!*valid) {
@@ -72,8 +109,8 @@ static void rect_union(lv_area_t *target, bool *valid, const lv_area_t *area) {
 static void copy_rect(uint32_t *destination, const lv_area_t *area) {
     int width = area->x2 - area->x1 + 1;
     for (int row = area->y1; row <= area->y2; row++)
-        memcpy(destination + (size_t)row * XR_UI_WIDTH + area->x1,
-               port.pixels + (size_t)row * XR_UI_WIDTH + area->x1,
+        memcpy(destination + (size_t)row * (size_t)port.width + area->x1,
+               port.pixels + (size_t)row * (size_t)port.width + area->x1,
                (size_t)width * 4);
 }
 
@@ -93,28 +130,38 @@ static int create_frame(frame_t *frame) {
     int descriptor = memfd_create("xiaorui-ui-frame", MFD_CLOEXEC);
     if (descriptor < 0)
         return -1;
-    if (ftruncate(descriptor, (off_t)frame_bytes) != 0)
+    if (ftruncate(descriptor, (off_t)port.frame_bytes) != 0)
     {
         close(descriptor);
         return -1;
     }
-    frame->pixels = mmap(NULL, frame_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0);
+    frame->pixels = mmap(NULL, port.frame_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0);
     if (frame->pixels == MAP_FAILED)
     {
         frame->pixels = NULL;
         close(descriptor);
         return -1;
     }
-    struct wl_shm_pool *pool = wl_shm_create_pool(port.shm, descriptor, (int)frame_bytes);
+    struct wl_shm_pool *pool = wl_shm_create_pool(port.shm, descriptor, (int)port.frame_bytes);
     close(descriptor);
     if (!pool)
         return -1;
-    frame->buffer = wl_shm_pool_create_buffer(pool, 0, XR_UI_WIDTH, XR_UI_HEIGHT,
-                                             XR_UI_WIDTH * 4, WL_SHM_FORMAT_XRGB8888);
+    frame->buffer = wl_shm_pool_create_buffer(pool, 0, port.width, port.height,
+                                             port.width * 4, WL_SHM_FORMAT_XRGB8888);
     wl_shm_pool_destroy(pool);
     if (!frame->buffer)
         return -1;
     return wl_buffer_add_listener(frame->buffer, &buffer_listener, frame);
+}
+
+static void destroy_frames(void) {
+    for (size_t index = 0; index < 2; index++) {
+        if (port.frames[index].buffer)
+            wl_buffer_destroy(port.frames[index].buffer);
+        if (port.frames[index].pixels)
+            munmap(port.frames[index].pixels, port.frame_bytes);
+        memset(&port.frames[index], 0, sizeof(port.frames[index]));
+    }
 }
 
 static void present(void) {
@@ -130,11 +177,11 @@ static void present(void) {
         return;
     lv_area_t area = port.dirty;
     if (!target->presented) {
-        memcpy(target->pixels, port.pixels, frame_bytes);
+        memcpy(target->pixels, port.pixels, port.frame_bytes);
         area.x1 = 0;
         area.y1 = 0;
-        area.x2 = XR_UI_WIDTH - 1;
-        area.y2 = XR_UI_HEIGHT - 1;
+        area.x2 = port.width - 1;
+        area.y2 = port.height - 1;
     } else {
         copy_rect(target->pixels, &area);
     }
@@ -160,7 +207,7 @@ static void flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *colo
     int width = area->x2 - area->x1 + 1;
     for (int row = area->y1; row <= area->y2; row++)
     {
-        memcpy(port.pixels + (size_t)row * XR_UI_WIDTH + area->x1,
+        memcpy(port.pixels + (size_t)row * (size_t)port.width + area->x1,
                colors + (size_t)(row - area->y1) * width, (size_t)width * 4);
     }
     rect_union(&port.dirty, &port.dirty_valid, area);
@@ -203,9 +250,9 @@ static void set_point(wl_fixed_t position_x, wl_fixed_t position_y) {
     int coordinate_x = wl_fixed_to_int(position_x);
     int coordinate_y = wl_fixed_to_int(position_y);
     port.point.x = coordinate_x < 0 ? 0 :
-                   coordinate_x >= XR_UI_WIDTH ? XR_UI_WIDTH - 1 : coordinate_x;
+                   coordinate_x >= port.width ? port.width - 1 : coordinate_x;
     port.point.y = coordinate_y < 0 ? 0 :
-                   coordinate_y >= XR_UI_HEIGHT ? XR_UI_HEIGHT - 1 : coordinate_y;
+                   coordinate_y >= port.height ? port.height - 1 : coordinate_y;
 }
 
 static void touch_down(void *data, struct wl_touch *touch, uint32_t serial, uint32_t time,
@@ -343,10 +390,21 @@ static void configure_toplevel(void *data, struct xdg_toplevel *toplevel, int32_
     (void)data;
     (void)toplevel;
     (void)states;
-    if (width > 0 && height > 0 && (width != XR_UI_WIDTH || height != XR_UI_HEIGHT))
+    if (width <= 0 || height <= 0)
+        return;
+    if (width < 480 || width > 4096 || height < 480 || height > 4096)
     {
         fprintf(stderr, "[ui] unsupported surface size: %dx%d\n", width, height);
         port.closed = true;
+        return;
+    }
+    if (!port.lvgl_ready) {
+        port.width = width;
+        port.height = height;
+    } else if (width != port.width || height != port.height) {
+        port.pending_width = width;
+        port.pending_height = height;
+        port.resize_pending = true;
     }
 }
 
@@ -360,12 +418,63 @@ static const struct xdg_toplevel_listener toplevel_listener = {
     .configure = configure_toplevel, .close = close_toplevel,
 };
 
+static int allocate_buffers(int width, int height) {
+    size_t bytes = (size_t)width * (size_t)height * sizeof(uint32_t);
+    uint32_t *new_pixels = calloc(1, bytes);
+    lv_color_t *new_draw = calloc((size_t)width * 80, sizeof(lv_color_t));
+    if (!new_pixels || !new_draw) {
+        free(new_pixels);
+        free(new_draw);
+        return -1;
+    }
+    free(port.pixels);
+    free(port.draw_pixels);
+    port.pixels = new_pixels;
+    port.draw_pixels = new_draw;
+    port.width = width;
+    port.height = height;
+    port.frame_bytes = bytes;
+    port.dirty_valid = false;
+    port.pending = false;
+    return 0;
+}
+
+int xr_display_resize(int width, int height) {
+    if (width < 480 || width > 4096 || height < 480 || height > 4096)
+        return -1;
+    if (width == port.width && height == port.height)
+        return 0;
+    if (port.display)
+        destroy_frames();
+    if (allocate_buffers(width, height) != 0)
+        return -1;
+    if (port.display) {
+        if (create_frame(&port.frames[0]) || create_frame(&port.frames[1])) {
+            port.closed = true;
+            return -1;
+        }
+    }
+    if (port.lvgl_ready && port.disp) {
+        lv_disp_draw_buf_init(&port.draw_buf, port.draw_pixels, NULL, (uint32_t)port.width * 80);
+        port.disp_drv.hor_res = (lv_coord_t)port.width;
+        port.disp_drv.ver_res = (lv_coord_t)port.height;
+        port.disp_drv.draw_buf = &port.draw_buf;
+        lv_disp_drv_update(port.disp, &port.disp_drv);
+        if (port.resize_cb)
+            port.resize_cb(port.width, port.height);
+        lv_obj_invalidate(lv_scr_act());
+    }
+    fprintf(stderr, "[ui] resized to %dx%d (%s)\n", port.width, port.height,
+            port.width > port.height ? "landscape" : "portrait");
+    return 0;
+}
+
 int xr_display_open(bool headless) {
     _Static_assert(sizeof(lv_color_t) == sizeof(uint32_t), "LVGL requires 32-bit color");
-    port.pixels = calloc(1, frame_bytes);
-    port.draw_pixels = calloc(XR_UI_WIDTH * 80, sizeof(lv_color_t));
-    if (!port.pixels || !port.draw_pixels)
-        goto error;
+    memset(&port, 0, sizeof(port));
+    port.width = initial_width;
+    port.height = initial_height;
+    port.resize_cb = initial_resize_cb;
     if (!headless)
     {
         port.display = wl_display_connect(NULL);
@@ -395,20 +504,24 @@ int xr_display_open(bool headless) {
         wl_surface_commit(port.surface);
         if (wl_display_roundtrip(port.display) < 0 || port.closed)
             goto error;
+    }
+    if (allocate_buffers(port.width, port.height) != 0)
+        goto error;
+    if (!headless) {
         if (create_frame(&port.frames[0]) || create_frame(&port.frames[1]))
             goto error;
     }
     lv_init();
-    static lv_disp_draw_buf_t draw_buffer;
-    static lv_disp_drv_t driver;
-    lv_disp_draw_buf_init(&draw_buffer, port.draw_pixels, NULL, XR_UI_WIDTH * 80);
-    lv_disp_drv_init(&driver);
-    driver.hor_res = XR_UI_WIDTH;
-    driver.ver_res = XR_UI_HEIGHT;
-    driver.draw_buf = &draw_buffer;
-    driver.flush_cb = flush;
-    if (!lv_disp_drv_register(&driver))
+    lv_disp_draw_buf_init(&port.draw_buf, port.draw_pixels, NULL, (uint32_t)port.width * 80);
+    lv_disp_drv_init(&port.disp_drv);
+    port.disp_drv.hor_res = (lv_coord_t)port.width;
+    port.disp_drv.ver_res = (lv_coord_t)port.height;
+    port.disp_drv.draw_buf = &port.draw_buf;
+    port.disp_drv.flush_cb = flush;
+    port.disp = lv_disp_drv_register(&port.disp_drv);
+    if (!port.disp)
         goto error;
+    port.lvgl_ready = true;
     static lv_indev_drv_t input;
     lv_indev_drv_init(&input);
     input.type = LV_INDEV_TYPE_POINTER;
@@ -445,6 +558,13 @@ int xr_display_pump(int timeout_ms) {
         if ((descriptor.revents & POLLIN) && wl_display_dispatch(port.display) < 0)
             return -1;
     }
+    if (port.resize_pending) {
+        int next_w = port.pending_width;
+        int next_h = port.pending_height;
+        port.resize_pending = false;
+        if (xr_display_resize(next_w, next_h) != 0)
+            return -1;
+    }
     present();
     if (wl_display_flush(port.display) < 0 && errno != EAGAIN)
         return -1;
@@ -455,8 +575,9 @@ int xr_display_dump(const char *path) {
     FILE *output = fopen(path, "wb");
     if (!output)
         return -1;
-    bool failed = fprintf(output, "P6\n%d %d\n255\n", XR_UI_WIDTH, XR_UI_HEIGHT) < 0;
-    for (size_t index = 0; index < XR_UI_WIDTH * XR_UI_HEIGHT && !failed; index++)
+    size_t total = (size_t)port.width * (size_t)port.height;
+    bool failed = fprintf(output, "P6\n%d %d\n255\n", port.width, port.height) < 0;
+    for (size_t index = 0; index < total && !failed; index++)
     {
         uint32_t pixel = port.pixels[index];
         unsigned char rgb[] = {(pixel >> 16) & 255, (pixel >> 8) & 255, pixel & 255};
@@ -468,13 +589,7 @@ int xr_display_dump(const char *path) {
 }
 
 void xr_display_close(void) {
-    for (size_t index = 0; index < 2; index++)
-    {
-        if (port.frames[index].buffer)
-            wl_buffer_destroy(port.frames[index].buffer);
-        if (port.frames[index].pixels)
-            munmap(port.frames[index].pixels, frame_bytes);
-    }
+    destroy_frames();
     if (port.toplevel) xdg_toplevel_destroy(port.toplevel);
     if (port.xdg_surface) xdg_surface_destroy(port.xdg_surface);
     if (port.surface) wl_surface_destroy(port.surface);

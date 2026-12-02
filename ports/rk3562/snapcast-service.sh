@@ -38,11 +38,12 @@ MUSIC_FFMPEG=${XR_MUSIC_FFMPEG:-$BASE/ffmpeg-local/ffmpeg}
 MUSIC_RADIO_FFMPEG=${XR_MUSIC_RADIO_FFMPEG:-/usr/bin/ffmpeg}
 MUSIC_UI_PORT=${XR_MUSIC_UI_PORT:-8765}
 MUSIC_VOICE_CONTROL_PORT=${XR_MUSIC_VOICE_CONTROL_PORT:-8766}
-MUSIC_UI_BIND=${XR_MUSIC_UI_BIND:-127.0.0.1}
+MUSIC_UI_BIND=${XR_MUSIC_UI_BIND:-0.0.0.0}
 MUSIC_UI_TLS_CERT=${XR_MUSIC_UI_TLS_CERT:-}
 MUSIC_UI_TLS_KEY=${XR_MUSIC_UI_TLS_KEY:-}
+MUSIC_UI_TLS_MODE=${XR_MUSIC_UI_TLS_MODE:-http}
 MUSIC_UI_PASSWORD_FILE=${XR_MUSIC_UI_PASSWORD_FILE:-}
-MUSIC_UI_PAIRING_STATE=${XR_MUSIC_UI_PAIRING_STATE:-}
+MUSIC_UI_PAIRING_STATE=${XR_MUSIC_UI_PAIRING_STATE:-$BASE/music-state/pairing.json}
 MUSIC_UI_PAIRING_CODE=${XR_MUSIC_UI_PAIRING_CODE:-}
 MUSIC_UI_PUBLIC_URL=${XR_MUSIC_UI_PUBLIC_URL:-}
 MUSIC_UI_ALLOWED_HOSTS=${XR_MUSIC_UI_ALLOWED_HOSTS:-}
@@ -219,6 +220,32 @@ start_server() {
 start_music_ui() {
     [ "$MUSIC_UI" = 1 ] || return 0
     [ "$ROLE" = server-client ] || { log "music UI requires server-client role"; return 1; }
+    case "$MUSIC_UI_TLS_MODE" in
+        http)
+            # The product QR uses plain HTTP on the trusted local network.
+            # Ignore legacy HTTPS values left in persistent service.env unless
+            # HTTPS is explicitly selected.
+            MUSIC_UI_TLS_CERT=
+            MUSIC_UI_TLS_KEY=
+            case "$MUSIC_UI_PUBLIC_URL" in https://*) MUSIC_UI_PUBLIC_URL= ;; esac
+            MUSIC_UI_ALLOWED_HOSTS=
+            ;;
+        https)
+            [ -n "$MUSIC_UI_TLS_CERT" ] && [ -n "$MUSIC_UI_TLS_KEY" ] || {
+                log "HTTPS mode requires XR_MUSIC_UI_TLS_CERT and XR_MUSIC_UI_TLS_KEY"; return 1;
+            }
+            ;;
+        *) log "invalid XR_MUSIC_UI_TLS_MODE: $MUSIC_UI_TLS_MODE"; return 1 ;;
+    esac
+    if [ -z "$MUSIC_UI_PUBLIC_URL" ]; then
+        MUSIC_UI_LAN_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i == "src") {print $(i+1); exit}}')
+        if [ -z "$MUSIC_UI_LAN_IP" ]; then
+            MUSIC_UI_LAN_IP=$(ip -4 -o addr show scope global 2>/dev/null | awk 'NR == 1 {split($4, a, "/"); print a[1]}')
+        fi
+        [ -n "$MUSIC_UI_LAN_IP" ] || { log "cannot determine LAN address for phone pairing QR"; return 1; }
+        MUSIC_UI_PUBLIC_URL="$MUSIC_UI_TLS_MODE://$MUSIC_UI_LAN_IP:$MUSIC_UI_PORT"
+        MUSIC_UI_ALLOWED_HOSTS=$MUSIC_UI_LAN_IP
+    fi
     [ -x "$PYTHON" ] || { log "Python runtime missing: $PYTHON"; return 1; }
     [ -r "$MUSIC_APP/server.py" ] && [ -r "$MUSIC_APP/music_ui.html" ] || {
         log "music controller files missing under $MUSIC_APP"; return 1;
@@ -268,10 +295,12 @@ start_music_ui() {
     echo "$pid" > "$UI_PID_FILE"
     i=0
     while [ "$i" -lt 50 ]; do
-        if "$PYTHON" -c 'import ssl,sys,urllib.request; ctx=ssl._create_unverified_context(); urllib.request.urlopen(sys.argv[1]+"://127.0.0.1:"+sys.argv[2]+"/health",timeout=.2,context=ctx).read()' "$([ -n "$MUSIC_UI_TLS_CERT" ] && echo https || echo http)" "$MUSIC_UI_PORT" >/dev/null 2>&1; then
+        if "$PYTHON" -c 'import ssl,sys,urllib.request; ctx=ssl._create_unverified_context(); urllib.request.urlopen(sys.argv[1]+"://127.0.0.1:"+sys.argv[2]+"/health",timeout=.5,context=ctx).read()' "$([ -n "$MUSIC_UI_TLS_CERT" ] && echo https || echo http)" "$MUSIC_UI_PORT" >/dev/null 2>&1; then
             UI_SCHEME=http
             [ -z "$MUSIC_UI_TLS_CERT" ] || UI_SCHEME=https
-            log "music UI ready PID $pid at $UI_SCHEME://$MUSIC_UI_BIND:$MUSIC_UI_PORT"
+            UI_PUBLIC_URL=$MUSIC_UI_PUBLIC_URL
+            [ -n "$UI_PUBLIC_URL" ] || UI_PUBLIC_URL="$UI_SCHEME://$MUSIC_UI_BIND:$MUSIC_UI_PORT"
+            log "music UI ready PID $pid at $UI_PUBLIC_URL"
             tries=0
             until voice_control_ready || [ "$tries" -ge 10 ]; do
                 sleep 0.1

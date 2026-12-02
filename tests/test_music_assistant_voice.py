@@ -20,6 +20,7 @@ class FakeMAWebSocket:
     def __init__(self, *, many_players=False):
         self.sent = []
         self.responses = []
+        self.recv_timeouts = []
         self.many_players = many_players
         self.queue_elapsed_time = 35
         self.queue_elapsed_updated = None
@@ -30,6 +31,9 @@ class FakeMAWebSocket:
 
     def __exit__(self, *_args):
         return False
+
+    def close(self):
+        return None
 
     def send(self, raw):
         command = json.loads(raw)
@@ -84,6 +88,8 @@ class FakeMAWebSocket:
         self.responses.append(json.dumps({"message_id": command["message_id"], "result": result}))
 
     def recv(self, timeout=None):
+        last_command = self.sent[-1]["command"] if self.sent else None
+        self.recv_timeouts.append((last_command, timeout))
         if not self.responses:
             raise TimeoutError("no response")
         return self.responses.pop(0)
@@ -390,6 +396,39 @@ class MusicAssistantVoiceTests(unittest.TestCase):
         result = control(self.conn, "pause")
         self.assertFalse(result["ok"])
         self.assertIn("地址无效", result["error"])
+
+    def test_play_media_uses_extended_timeout_for_cold_stream_startup(self):
+        track = {"media_type": "track", "name": "悲鸣海", "uri": "library://track/2"}
+        result = play_media(self.conn, track)
+        self.assertTrue(result["ok"])
+        timeouts = dict(self.ws.recv_timeouts)
+        self.assertLessEqual(timeouts["players/all"], 4.0)
+        self.assertGreater(timeouts["player_queues/play_media"], 8.0)
+
+    def test_voice_play_uses_extended_timeouts_for_search_and_play_media(self):
+        result = control(self.conn, "play", query="晴天")
+        self.assertTrue(result["ok"])
+        timeouts = dict(self.ws.recv_timeouts)
+        self.assertLessEqual(timeouts["players/all"], 4.0)
+        self.assertGreater(timeouts["music/search"], 6.0)
+        self.assertGreater(timeouts["player_queues/play_media"], 8.0)
+
+    def test_status_snapshot_reuses_authenticated_websocket_and_recovers_on_drop(self):
+        first = status_snapshot(self.conn)
+        second = status_snapshot(self.conn)
+        self.assertTrue(first["ok"])
+        self.assertTrue(second["ok"])
+        self.assertEqual(sum(1 for c in self.ws.sent if c["command"] == "auth"), 1)
+
+        # Simulate idle disconnect on the cached socket; next call must reconnect.
+        original_send = self.ws.send
+        def fail_once(raw):
+            self.ws.send = original_send
+            raise ConnectionResetError("peer closed idle socket")
+        self.ws.send = fail_once
+        third = status_snapshot(self.conn)
+        self.assertTrue(third["ok"])
+        self.assertEqual(sum(1 for c in self.ws.sent if c["command"] == "auth"), 2)
 
 
 if __name__ == "__main__":

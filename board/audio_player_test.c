@@ -101,7 +101,7 @@ static int cancel_poll(void *context) {
     return 1;
 }
 
-/* 一次只推半个 period: 播放线程必须等够一个 period 才写卡。 */
+/* TTS 路径仍按 period 凑整，避免短句尾巴造成声卡欠载。 */
 static void test_half_period_is_not_written(void) {
     written = 0; checksum = 0; writes = 0; min_write_seen = 1 << 30;
     first_write_count = 0;
@@ -119,6 +119,32 @@ static void test_half_period_is_not_written(void) {
      * (机制澄清见文件头注释 —— 不是"流起不来", 是零垫子怕抖动)。 */
     assert(first_write_count >= period_set);
     xr_player_drop();
+}
+
+/* Snapclient 的 FIFO 每约 50ms 推一小段。音乐已有预滚后，后续短块必须
+ * 立即写卡；等满一个 120ms period 会在等待期间耗尽 ALSA 队列并触发 EPIPE。 */
+static void test_music_fragment_writes_without_period_wait(void) {
+    written = 0; checksum = 0; writes = 0; min_write_seen = 1 << 30;
+    first_write_count = 0; inject_underrun = 0;
+    int16_t preroll[2 * 2880];
+    int16_t fragment[720];
+    for (size_t i = 0; i < 2 * 2880; ++i) preroll[i] = 1000;
+    for (size_t i = 0; i < 720; ++i) fragment[i] = 500;
+
+    xr_player_set_music(1);
+    assert(xr_player_start() == 0);
+    xr_player_push_music_pcm(preroll, 2 * 2880);
+    for (int i = 0; i < 100 && written < 2 * 2880; ++i) sleep_ms(1);
+    assert(written >= 2 * 2880);
+
+    size_t before = written;
+    xr_player_push_music_pcm(fragment, 720); /* 30ms 的 FIFO 片段 */
+    for (int i = 0; i < 80 && written == before; ++i) sleep_ms(1);
+    assert(written > before);               /* 不等剩余 90ms 凑满 period */
+
+    xr_player_set_music(0);
+    xr_player_finish();
+    assert(xr_player_music_queued_samples() == 0);
 }
 
 /* 尾巴滞留: 不满一个 period 的余音在真空 >300ms 后必须被排空写出,
@@ -411,6 +437,9 @@ int main(void) {
 
     /* 新增: 半个 period 不许写卡 */
     test_half_period_is_not_written();
+
+    /* 新增: Snapcast 50ms 音乐片段必须立即出队，不能等满 ALSA period */
+    test_music_fragment_writes_without_period_wait();
 
     /* 新增: 尾巴滞留 >300ms 必须排空+写进未启动的流 */
     test_stale_tail_partial_is_flushed_to_prepared();

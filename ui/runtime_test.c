@@ -903,8 +903,10 @@ static void test_native_music_page(void) {
     assert(music_seek_target_seconds(125.5, 1200) == 125);
     assert(music_seek_target_seconds(180.0, 1000) == 179);
     lv_obj_update_layout(music_page);
-    assert(lv_obj_get_x(music_player_art) == 62);
-    assert(lv_obj_get_y(music_player_art) == 240);
+    assert(lv_obj_get_x(music_art_frame) == 62);
+    assert(lv_obj_get_y(music_art_frame) == 240);
+    assert(lv_obj_get_width(music_art_frame) == 956);
+    assert(lv_obj_get_height(music_art_frame) == 620);
     assert(lv_obj_get_width(music_player_art) == 956);
     assert(lv_obj_get_height(music_player_art) == 620);
     assert(lv_canvas_get_img(music_player_art)->header.cf == LV_IMG_CF_TRUE_COLOR_ALPHA);
@@ -1028,12 +1030,14 @@ static void test_native_music_page(void) {
     clear_music_track_widgets();
     assert(music_track_rows[0] == NULL && music_track_marks[0] == NULL);
     lv_obj_update_layout(lv_scr_act());
-    for (int index = 0; index < 3; ++index)
+    for (int index = 0; index < 4; ++index)
         assert(navigation_items[index] && navigation_marks[index]);
     assert(lv_obj_get_height(navigation_items[0]) >= 90);
-    assert(active_navigation == 1);
+    assert(active_navigation == 3);
     lv_event_send(navigation_items[2], LV_EVENT_CLICKED, NULL);
     assert(settings_visible && active_navigation == 2);
+    lv_event_send(navigation_items[3], LV_EVENT_CLICKED, NULL);
+    assert(music_visible && active_navigation == 3);
     lv_event_send(navigation_items[0], LV_EVENT_CLICKED, NULL);
     assert(!settings_visible && active_navigation == 0);
     for (int index = 0; index < XR_BEAT_N_BANDS; ++index)
@@ -1047,8 +1051,9 @@ static void test_native_music_page(void) {
     assert(lv_obj_get_width(music_toggle_button) ==
            lv_obj_get_height(music_toggle_button));
     assert(music_art_large[(310 * 956) + 478].ch.alpha == 255);
-    for (int line = 0; line < 5; ++line)
-        assert(navigation_home_lines[line] != NULL);
+    for (int index = 0; index < 4; ++index)
+        assert(navigation_icons[index] != NULL);
+    assert(standby_overlay && standby_clock_label);
     assert(music_volume_label &&
            !strcmp(lv_label_get_text(music_volume_label), "音量"));
     assert(music_tempo_pill && music_tempo_label);
