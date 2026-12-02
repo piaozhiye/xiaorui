@@ -34,7 +34,20 @@ check_fallback
 check_fallback --settings
 check_fallback --demo
 check_fallback --settings --demo
+check_fallback --landscape --demo
 echo 'UI font fallback regressions passed'
+check_landscape_snapshot() {
+    local out="$test_dir/landscape-$1.ppm"
+    shift
+    XR_UI_FONT="$XR_UI_TEST_FONT" "$build/xiaorui_ui" \
+        --landscape --demo --snapshot "$out" "$@"
+    head -n 2 "$out" | grep -q "1920 1080"
+}
+check_landscape_snapshot home
+check_landscape_snapshot library --library
+check_landscape_snapshot music --music
+check_landscape_snapshot settings --settings
+echo 'UI landscape snapshot regressions passed'
 "${CC:-gcc}" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread \
     "$directory/music_client_test.c" -o "$build/music_client_test"
 "$build/music_client_test"

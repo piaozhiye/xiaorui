@@ -49,7 +49,39 @@ static uint64_t settings_network_checked_ms;
 static lv_obj_t *music_page;
 static lv_obj_t *music_library_page;
 static lv_obj_t *app_header;
+static lv_obj_t *header_brand_label;
+static lv_obj_t *header_subtitle_label;
 static lv_obj_t *navigation_bar;
+static lv_obj_t *navigation_captions[4];
+static lv_obj_t *voice_meter_track;
+static lv_obj_t *voice_meter_caption;
+static lv_obj_t *voice_env_caption;
+static lv_obj_t *home_wake_card;
+static lv_obj_t *home_wake_hint;
+static lv_obj_t *home_playing_chevron;
+static lv_obj_t *settings_heading_label;
+static lv_obj_t *settings_subtitle_label;
+static lv_obj_t *settings_master_section;
+static lv_obj_t *settings_voice_section;
+static lv_obj_t *settings_master_min_label;
+static lv_obj_t *settings_master_mid_label;
+static lv_obj_t *settings_master_max_label;
+static lv_obj_t *settings_voice_min_label;
+static lv_obj_t *settings_voice_mid_label;
+static lv_obj_t *settings_voice_max_label;
+static lv_obj_t *settings_dev_title;
+static lv_obj_t *settings_dev_net_cap;
+static lv_obj_t *settings_dev_svc_cap;
+static lv_obj_t *settings_dev_state_cap;
+static lv_obj_t *settings_notice_label;
+static lv_obj_t *music_sync_badge;
+static lv_obj_t *music_output_card;
+static lv_obj_t *music_vol_min_label;
+static lv_obj_t *music_vol_max_label;
+static lv_obj_t *music_library_heading_label;
+static lv_obj_t *music_library_now_card;
+static lv_obj_t *music_library_now_sub;
+static lv_obj_t *music_library_open_btn;
 static lv_obj_t *music_library_list;
 static lv_obj_t *music_library_hint;
 static lv_obj_t *music_library_local_tab;
@@ -165,9 +197,9 @@ static lv_obj_t *tts_volume_slider;
 static lv_obj_t *tts_volume_label;
 static lv_obj_t *stop_button;
 static lv_obj_t *answer_card;
-static lv_obj_t *navigation_items[3];
-static lv_obj_t *navigation_marks[3];
-static lv_obj_t *navigation_underlines[3];
+static lv_obj_t *navigation_items[4];
+static lv_obj_t *navigation_marks[4];
+static lv_obj_t *navigation_underlines[4];
 static lv_obj_t *navigation_home_lines[5];
 static lv_point_t navigation_home_points[5][2] = {
     {{160, 47}, {180, 25}}, {{180, 25}, {200, 47}},
@@ -192,6 +224,7 @@ static lv_obj_t *uptime_label;
 static lv_obj_t *uptime_caption;
 static lv_obj_t *platform_label;
 static lv_obj_t *diagnostics_toggle;
+static lv_obj_t *orientation_toggle;
 static bool settings_visible;
 static bool diagnostics_expanded;
 static bool demo;
@@ -228,6 +261,8 @@ static lv_color_t settings_ma_qr_pixels[SETTINGS_MA_QR_SIZE * SETTINGS_MA_QR_SIZ
 static char settings_ma_qr_payload[320];
 
 static void set_active_navigation(int active);
+static void apply_layout(void);
+static void on_display_resized(int width, int height);
 static void set_music_controls(bool service_available, bool has_track);
 static uint32_t mix_color(uint32_t from, uint32_t to, int percent);
 static uint32_t visualizer_color(int index);
@@ -246,10 +281,11 @@ static void update_music_visualizer(const uint32_t *bands, uint32_t energy,
                                     bool active) {
     if (!active && music_vis_idle_settled)
         return;
-    const int left = 72;
-    const int right = 1008;
-    const int baseline = 930;
-    const int max_height = 66;
+    bool landscape = xr_display_is_landscape();
+    const int left = landscape ? 56 : 72;
+    const int right = landscape ? 716 : 1008;
+    const int baseline = landscape ? 900 : 930;
+    const int max_height = landscape ? 96 : 66;
     bool all_zero = !active;
     for (int index = 0; index < XR_MUSIC_VIS_BARS; ++index) {
         float target = 0.0f;
@@ -1022,11 +1058,22 @@ static void navigation(lv_event_t *event) {
 
 static void set_active_navigation(int active) {
     active_navigation = active;
-    for (int index = 0; index < 3; ++index) {
+    for (int index = 0; index < 4; ++index) {
         if (!navigation_items[index]) continue;
         const bool selected = index == active;
-        lv_obj_set_style_bg_opa(navigation_items[index], LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(navigation_items[index], 0, 0);
+        if (xr_display_is_landscape()) {
+            lv_obj_set_style_radius(navigation_items[index], 28, 0);
+            lv_obj_set_style_bg_color(navigation_items[index],
+                                      lv_color_hex(selected ? 0x1f3349 : 0x152030), 0);
+            lv_obj_set_style_bg_opa(navigation_items[index], LV_OPA_COVER, 0);
+            lv_obj_set_style_border_width(navigation_items[index], selected ? 2 : 1, 0);
+            lv_obj_set_style_border_color(navigation_items[index],
+                                          lv_color_hex(selected ? 0x69d4c2 : 0x283a4e), 0);
+        } else {
+            lv_obj_set_style_radius(navigation_items[index], 0, 0);
+            lv_obj_set_style_bg_opa(navigation_items[index], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_border_width(navigation_items[index], 0, 0);
+        }
         lv_obj_set_style_text_color(navigation_marks[index],
                                     lv_color_hex(selected ? 0xffc26c : 0x82979a), 0);
         if (index == 0) {
@@ -1048,9 +1095,14 @@ static void open_music_page(lv_event_t *event) {
     (void)event;
     settings_visible = false;
     music_visible = true;
-    set_active_navigation(1);
-    lv_obj_add_flag(app_header, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(navigation_bar, LV_OBJ_FLAG_HIDDEN);
+    set_active_navigation(3);
+    if (xr_display_is_landscape()) {
+        lv_obj_clear_flag(app_header, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(navigation_bar, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(app_header, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(navigation_bar, LV_OBJ_FLAG_HIDDEN);
+    }
     lv_obj_add_flag(settings_page, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(conversation_page, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(music_page, LV_OBJ_FLAG_HIDDEN);
@@ -1387,6 +1439,59 @@ static void set_music_controls(bool service_available, bool has_track) {
     update_music_transport_icons();
 }
 
+static void toggle_orientation(lv_event_t *event) {
+    (void)event;
+    if (demo)
+        return;
+    const char *script = getenv("XR_UI_ROTATE_SCRIPT");
+    if (!script || !*script)
+        script = "/data/xiaorui-ui/rotate-screen.sh";
+    if (access(script, X_OK) != 0) {
+        fprintf(stderr, "[ui] rotate script unavailable: %s\n", script);
+        return;
+    }
+    const char *target = xr_display_is_landscape() ? "portrait" : "landscape";
+    if (orientation_toggle) {
+        lv_obj_t *cap = lv_obj_get_child(orientation_toggle, 0);
+        if (cap)
+            lv_label_set_text(cap, "正在切换…");
+        lv_obj_add_state(orientation_toggle, LV_STATE_DISABLED);
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        setsid();
+        execl(script, script, target, (char *)NULL);
+        _exit(127);
+    }
+}
+
+static void update_settings_diagnostics_layout(void) {
+    if (!settings_device_card || !memory_caption || !uptime_caption || !platform_label)
+        return;
+    if (xr_display_is_landscape()) {
+        int card_h = diagnostics_expanded ? 484 : 328;
+        lv_obj_set_height(settings_device_card, card_h);
+        lv_obj_set_pos(memory_caption, 36, 322);
+        lv_obj_set_pos(memory_label, 240, 322);
+        lv_obj_set_pos(uptime_caption, 36, 374);
+        lv_obj_set_pos(uptime_label, 240, 374);
+        lv_obj_set_pos(platform_label, 36, 428);
+        if (settings_exit_button)
+            lv_obj_set_y(settings_exit_button, 514 + card_h + 20);
+        if (settings_page)
+            lv_obj_scroll_to_y(settings_page, diagnostics_expanded ? 180 : 0, LV_ANIM_OFF);
+    } else {
+        lv_obj_set_height(settings_device_card, 550);
+        lv_obj_set_pos(memory_caption, 40, 394);
+        lv_obj_set_pos(memory_label, 320, 394);
+        lv_obj_set_pos(uptime_caption, 40, 446);
+        lv_obj_set_pos(uptime_label, 320, 446);
+        lv_obj_set_pos(platform_label, 40, 492);
+        if (settings_exit_button)
+            lv_obj_set_y(settings_exit_button, 2260);
+    }
+}
+
 static void toggle_diagnostics(lv_event_t *event) {
     (void)event;
     diagnostics_expanded = !diagnostics_expanded;
@@ -1402,6 +1507,7 @@ static void toggle_diagnostics(lv_event_t *event) {
     if (diagnostics_toggle)
         lv_label_set_text(lv_obj_get_child(diagnostics_toggle, 0),
                           diagnostics_expanded ? "收起运行信息" : "显示运行信息");
+    update_settings_diagnostics_layout();
 }
 
 static void music_previous(lv_event_t *event) { (void)event; music_action("previous", 0); }
@@ -1709,35 +1815,42 @@ static void pairing_set_layout(bool show_qr) {
     if (!pairing_qr_canvas || !pairing_code_label || !pairing_url_label ||
         !pairing_hint_label)
         return;
+    int card_w = settings_pairing_card
+        ? (int)lv_obj_get_style_width(settings_pairing_card, LV_PART_MAIN) : 952;
+    if (card_w < 500) card_w = 952;
     if (show_qr) {
+        int text_w = card_w - 332;
+        if (text_w < 240) text_w = 240;
         lv_obj_clear_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_pos(pairing_code_label, 290, 84);
-        lv_obj_set_width(pairing_code_label, 620);
+        lv_obj_set_width(pairing_code_label, text_w);
         lv_obj_set_style_text_align(pairing_code_label, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_set_pos(pairing_url_label, 290, 140);
-        lv_obj_set_width(pairing_url_label, 620);
+        lv_obj_set_width(pairing_url_label, text_w);
         lv_obj_set_style_text_align(pairing_url_label, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_set_pos(pairing_hint_label, 290, 184);
-        lv_obj_set_width(pairing_hint_label, 620);
+        lv_obj_set_width(pairing_hint_label, text_w);
         lv_obj_set_style_text_align(pairing_hint_label, LV_TEXT_ALIGN_LEFT, 0);
         if (pairing_refresh_button) {
             lv_obj_set_pos(pairing_refresh_button, 290, 246);
-            lv_obj_set_width(pairing_refresh_button, 620);
+            lv_obj_set_width(pairing_refresh_button, text_w);
         }
     } else {
+        int text_w = card_w - 80;
+        int btn_w = card_w >= 860 ? 540 : card_w - 160;
         lv_obj_add_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_pos(pairing_code_label, 40, 84);
-        lv_obj_set_width(pairing_code_label, 872);
+        lv_obj_set_width(pairing_code_label, text_w);
         lv_obj_set_style_text_align(pairing_code_label, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_pos(pairing_url_label, 40, 140);
-        lv_obj_set_width(pairing_url_label, 872);
+        lv_obj_set_width(pairing_url_label, text_w);
         lv_obj_set_style_text_align(pairing_url_label, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_pos(pairing_hint_label, 40, 184);
-        lv_obj_set_width(pairing_hint_label, 872);
+        lv_obj_set_width(pairing_hint_label, text_w);
         lv_obj_set_style_text_align(pairing_hint_label, LV_TEXT_ALIGN_CENTER, 0);
         if (pairing_refresh_button) {
-            lv_obj_set_pos(pairing_refresh_button, 206, 246);
-            lv_obj_set_width(pairing_refresh_button, 540);
+            lv_obj_set_pos(pairing_refresh_button, (card_w - btn_w) / 2, 246);
+            lv_obj_set_width(pairing_refresh_button, btn_w);
         }
     }
 }
@@ -1871,7 +1984,9 @@ static void layout_state_chip(const char *text, uint32_t color) {
     lv_txt_get_size(&size, text, body_font.font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     int width = 48 + size.x + 24;
     lv_obj_t *parent = lv_obj_get_parent(state_chip);
-    int parent_width = parent == home_soundscape_card ? 1000 : XR_UI_WIDTH;
+    int parent_width = parent ? (int)lv_obj_get_style_width(parent, LV_PART_MAIN) : xr_display_width();
+    if (parent_width <= 0)
+        parent_width = parent == home_soundscape_card ? 1000 : xr_display_width();
     lv_obj_set_width(state_chip, width);
     lv_obj_set_x(state_chip, (parent_width - width) / 2);
     lv_obj_set_width(state_label, size.x);
@@ -1933,9 +2048,12 @@ static void update_home_soundscape(int level, uint64_t now_ms) {
     home_soundscape_last_ms = now_ms;
     const float pi = 3.14159265359f;
     const int point_count = 41;
-    const int left = 72;
-    const int span = 856;
-    const int baseline = 254;
+    int card_w = home_soundscape_card
+        ? (int)lv_obj_get_style_width(home_soundscape_card, LV_PART_MAIN) : 1000;
+    if (card_w < 400) card_w = 1000;
+    const int left = card_w * 72 / 1000;
+    const int span = card_w - left * 2;
+    const int baseline = xr_display_is_landscape() ? 390 : 254;
     for (int line = 0; line < 3; ++line) {
         float amplitude = 7.0f + (float)level * (line == 1 ? 0.58f : 0.36f);
         float phase = (float)line * 1.25f + (float)(now_ms % 5200) * 0.0012f;
@@ -1997,14 +2115,14 @@ static void build_conversation(lv_obj_t *screen) {
                         body_font.font, 0xc8e8dc);
     layout_state_chip("等待语音服务连接", state_palette[0]);
     lv_obj_set_y(state_chip, 365);
-    label(home_soundscape_card, "麦克风", 310, 458, 100,
-          tag_font, 0x9aabb6);
-    lv_obj_t *voice_meter_track = panel(home_soundscape_card, 420, 467, 510, 8,
-                                         0x3a4859, LV_RADIUS_CIRCLE);
+    voice_meter_caption = label(home_soundscape_card, "麦克风", 310, 458, 100,
+                                tag_font, 0x9aabb6);
+    voice_meter_track = panel(home_soundscape_card, 420, 467, 510, 8,
+                              0x3a4859, LV_RADIUS_CIRCLE);
     voice_meter_fill = panel(voice_meter_track, 0, 0, 0, 8,
                               0x69d4c2, LV_RADIUS_CIRCLE);
-    label(home_soundscape_card, "环境拾音", 40, 464, 250,
-          tag_font, 0x758d9b);
+    voice_env_caption = label(home_soundscape_card, "环境拾音", 40, 464, 250,
+                              tag_font, 0x758d9b);
 
     question_card = panel(conversation_page, 64, 715, 952, 120, 0x1a2636, 26);
     accent_card(question_card, 0x73b9d4);
@@ -2073,15 +2191,16 @@ static void build_conversation(lv_obj_t *screen) {
                                 tag_font, 0x75d2c0);
     home_playing_detail = label(home_playing_card, "从本地曲库选择音乐", 455, 104,
                                 390, tag_font, 0x9aa8b4);
-    label(home_playing_card, "›", 870, 56, 50,
-          large_font.font, 0xd4c6b7);
+    home_playing_chevron = label(home_playing_card, "›", 870, 56, 50,
+                                 large_font.font, 0xd4c6b7);
 
     lv_obj_t *wake_card = panel(conversation_page, 64, 1220, 952, 105,
                                 0x202538, 24);
+    home_wake_card = wake_card;
     accent_card(wake_card, 0x9887b8);
     label(wake_card, "唤醒词", 26, 20, 150, tag_font, 0xa99bc7);
     label(wake_card, "小瑞小瑞", 176, 15, 260, title_font.font, 0xf0eee8);
-    label(wake_card, "听到回应后，接着说出完整指令", 480, 25, 420,
+    home_wake_hint = label(wake_card, "听到回应后，接着说出完整指令", 480, 25, 420,
           tag_font, 0xaab4bd);
 
     lv_obj_add_flag(answer_card, LV_OBJ_FLAG_SCROLLABLE);
@@ -2241,14 +2360,15 @@ static void build_settings(lv_obj_t *screen) {
     lv_obj_add_flag(settings_page, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(settings_page, LV_DIR_VER);
     lv_obj_set_style_pad_bottom(settings_page, 32, 0);
-    label(settings_page, "把小瑞调到刚刚好", 74, 16, 950, large_font.font, 0xf2f0e8);
-    label(settings_page, "连接手机、调整声音，查看设备状态",
+    settings_heading_label = label(settings_page, "把小瑞调到刚刚好", 74, 16, 950, large_font.font, 0xf2f0e8);
+    settings_subtitle_label = label(settings_page, "连接手机、调整声音，查看设备状态",
           76, 105, 920, body_font.font, 0x8ca5aa);
     lv_obj_t *card = panel(settings_page, 64, 960, 952, 590, 0x1b2939, 28);
     settings_sound_card = card;
     accent_card(card, 0xe5ae76);
     label(card, "声音", 40, 22, 850, title_font.font, 0xdce5e4);
     lv_obj_t *master_section = panel(card, 20, 76, 912, 248, 0x222e3d, 22);
+    settings_master_section = master_section;
     accent_card(master_section, 0xf0b36f);
     label(master_section, "音乐音量", 24, 12, 840,
           body_font.font, 0xf1d2a1);
@@ -2267,11 +2387,12 @@ static void build_settings(lv_obj_t *screen) {
     lv_obj_set_style_bg_color(volume_slider, lv_color_hex(0xc9f7e7), LV_PART_KNOB);
     lv_obj_add_event_cb(volume_slider, volume_changed, LV_EVENT_RELEASED, NULL);
     lv_obj_add_state(volume_slider, LV_STATE_DISABLED);
-    label(master_section, "10", 28, 194, 120, tag_font, 0x8c9eaa);
-    label(master_section, "50", 430, 194, 120, tag_font, 0x8c9eaa);
-    label(master_section, "100", 790, 194, 120, tag_font, 0x8c9eaa);
+    settings_master_min_label = label(master_section, "10", 28, 194, 120, tag_font, 0x8c9eaa);
+    settings_master_mid_label = label(master_section, "50", 430, 194, 120, tag_font, 0x8c9eaa);
+    settings_master_max_label = label(master_section, "100", 790, 194, 120, tag_font, 0x8c9eaa);
 
     lv_obj_t *voice_section = panel(card, 20, 334, 912, 248, 0x252b3b, 22);
+    settings_voice_section = voice_section;
     accent_card(voice_section, 0xb59ce8);
     label(voice_section, "小瑞语音音量", 24, 12, 840,
           body_font.font, 0xd2c4f0);
@@ -2290,9 +2411,9 @@ static void build_settings(lv_obj_t *screen) {
     lv_obj_set_style_bg_color(tts_volume_slider, lv_color_hex(0xffedbd), LV_PART_KNOB);
     lv_obj_add_event_cb(tts_volume_slider, tts_volume_changed, LV_EVENT_RELEASED, NULL);
     lv_obj_add_state(tts_volume_slider, LV_STATE_DISABLED);
-    label(voice_section, "10", 28, 194, 120, tag_font, 0x8c9eaa);
-    label(voice_section, "55", 430, 194, 120, tag_font, 0x8c9eaa);
-    label(voice_section, "100", 790, 194, 120, tag_font, 0x8c9eaa);
+    settings_voice_min_label = label(voice_section, "10", 28, 194, 120, tag_font, 0x8c9eaa);
+    settings_voice_mid_label = label(voice_section, "55", 430, 194, 120, tag_font, 0x8c9eaa);
+    settings_voice_max_label = label(voice_section, "100", 790, 194, 120, tag_font, 0x8c9eaa);
     lv_obj_t *pairing = panel(settings_page, 64, 180, 952, 360, 0x202c3c, 28);
     settings_pairing_card = pairing;
     accent_card(pairing, 0x70b9d1);
@@ -2336,16 +2457,20 @@ static void build_settings(lv_obj_t *screen) {
     lv_obj_t *details = panel(settings_page, 64, 1580, 952, 550, 0x1b2939, 28);
     settings_device_card = details;
     accent_card(details, 0xb59ce8);
-    label(details, "设备与维护", 40, 38, 800, title_font.font, 0xdce5e4);
-    label(details, "网络连接", 40, 110, 280, body_font.font, 0x8ca5aa);
+    settings_dev_title = label(details, "设备与维护", 40, 38, 800, title_font.font, 0xdce5e4);
+    settings_dev_net_cap = label(details, "网络连接", 40, 110, 280, body_font.font, 0x8ca5aa);
     settings_network_status = label(details, "正在检查网络…", 320, 110, 560, body_font.font, 0x82c6b0);
-    label(details, "语音服务", 40, 180, 280, body_font.font, 0x8ca5aa);
+    settings_dev_svc_cap = label(details, "语音服务", 40, 180, 280, body_font.font, 0x8ca5aa);
     service_label = label(details, "未连接", 320, 180, 560, body_font.font, 0x82c6b0);
-    label(details, "语音状态", 40, 245, 280, body_font.font, 0x8ca5aa);
+    settings_dev_state_cap = label(details, "语音状态", 40, 245, 280, body_font.font, 0x8ca5aa);
     detail_volume = label(details, "--", 320, 245, 560, body_font.font, 0x82c6b0);
     diagnostics_toggle = button(details, "显示运行信息", 40, 312, 360,
                                 toggle_diagnostics, NULL);
     lv_obj_set_height(diagnostics_toggle, 72);
+    orientation_toggle = button(details,
+                                xr_display_is_landscape() ? "切换竖屏" : "切换横屏",
+                                424, 312, 360, toggle_orientation, NULL);
+    lv_obj_set_height(orientation_toggle, 72);
     memory_caption = label(details, "界面内存", 40, 394, 280, body_font.font, 0x8ca5aa);
     memory_label = label(details, "--", 320, 394, 560, body_font.font, 0x82c6b0);
     /* 将技术指标收在可选详情中，普通使用时设置页只显示服务状态。 */
@@ -2358,7 +2483,7 @@ static void build_settings(lv_obj_t *screen) {
     lv_obj_add_flag(uptime_caption, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(uptime_label, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(platform_label, LV_OBJ_FLAG_HIDDEN);
-    label(settings_page, "连接中断时控制会自动禁用，"
+    settings_notice_label = label(settings_page, "连接中断时控制会自动禁用，"
           "不影响语音程序继续运行。",
           76, 2160, 900, body_font.font, 0x8ca5aa);
     lv_obj_t *exit = button(settings_page, "退出小瑞", 64, 2260, 952, exit_ui, NULL);
@@ -2402,7 +2527,7 @@ static void build_music_page(lv_obj_t *screen) {
     lv_obj_set_style_text_align(music_more_button, LV_TEXT_ALIGN_CENTER, 0);
     music_status_label = label(music_page, "已连接 · Snapcast", 108, 160,
                                440, body_font.font, 0xf0c17b);
-    label(music_page, "▱  多房间同步播放  ›", 574, 160, 270,
+    music_sync_badge = label(music_page, "▱  多房间同步播放  ›", 574, 160, 270,
           body_font.font, 0xcbd0d8);
     music_tempo_pill = panel(music_page, 864, 157, 150, 40,
                              0x283345, LV_RADIUS_CIRCLE);
@@ -2530,6 +2655,7 @@ static void build_music_page(lv_obj_t *screen) {
     update_music_transport_icons();
     lv_obj_t *output_card = panel(music_page, 38, 1430, 1004, 108,
                                   0x202a3d, 28);
+    music_output_card = output_card;
     lv_obj_set_style_bg_opa(output_card, LV_OPA_80, 0);
     lv_obj_set_style_border_width(output_card, 1, 0);
     lv_obj_set_style_border_color(output_card, lv_color_hex(0x41485a), 0);
@@ -2557,20 +2683,21 @@ static void build_music_page(lv_obj_t *screen) {
     lv_obj_set_style_bg_color(music_volume_slider, lv_color_hex(0x71868b), LV_PART_KNOB | LV_STATE_DISABLED);
     lv_obj_add_event_cb(music_volume_slider, music_volume_changed, LV_EVENT_RELEASED, NULL);
     set_music_controls(false, false);
-    label(music_page, "0", 164, 1641, 80, tag_font, 0x83909e);
-    label(music_page, "100", 840, 1641, 88, tag_font, 0x83909e);
+    music_vol_min_label = label(music_page, "0", 164, 1641, 80, tag_font, 0x83909e);
+    music_vol_max_label = label(music_page, "100", 840, 1641, 88, tag_font, 0x83909e);
 }
 
 static void build_music_library_page(lv_obj_t *screen) {
     music_library_page = panel(screen, 0, 185, 1080, 1450, 0x111b29, 0);
     lv_obj_add_flag(music_library_page, LV_OBJ_FLAG_HIDDEN);
-    label(music_library_page, "小瑞音乐", 54, 32, 620, large_font.font, 0xf2f0e8);
+    music_library_heading_label = label(music_library_page, "小瑞音乐", 54, 32, 620, large_font.font, 0xf2f0e8);
     music_library_status_dot = panel(music_library_page, 754, 53, 18, 18,
                                      0xe2a66f, LV_RADIUS_CIRCLE);
     music_library_status_label = label(music_library_page, "本地曲库 · 未连接",
                                        782, 35, 250, body_font.font, 0x9db4bd);
 
     lv_obj_t *now = panel(music_library_page, 28, 112, 1024, 300, 0x202c3c, 30);
+    music_library_now_card = now;
     lv_obj_set_style_border_width(now, 1, 0);
     lv_obj_set_style_border_color(now, lv_color_hex(0x30445a), 0);
     music_home_art = lv_canvas_create(now);
@@ -2589,9 +2716,9 @@ static void build_music_library_page(lv_obj_t *screen) {
                             title_font.font, 0xf2f0e8);
     lv_label_set_long_mode(music_now_label, LV_LABEL_LONG_DOT);
     lv_obj_set_width(music_now_label, 690);
-    label(now, "Snapcast · 多房间同步播放", 282, 136, 700,
+    music_library_now_sub = label(now, "Snapcast · 多房间同步播放", 282, 136, 700,
           body_font.font, 0x9db4bd);
-    button(now, "打开播放页", 280, 184, 300, show_music_player, NULL);
+    music_library_open_btn = button(now, "打开播放页", 280, 184, 300, show_music_player, NULL);
 
     music_library_local_tab = button(music_library_page, "本地音乐", 54, 444, 444,
                                      select_local_music_library, NULL);
@@ -2701,13 +2828,14 @@ static void refresh_music(uint64_t now_ms) {
 }
 
 static void build_degraded_ui(lv_obj_t *screen) {
+    int h = xr_display_height();
     label(screen, "X I A O R U I", 74, 57, 500, &lv_font_montserrat_28, 0x8fe3c3);
-    label(screen, "CHINESE FONT MISSING", 74, 420, 900, &lv_font_montserrat_28, 0xf2f0e8);
-    label(screen, "The panel runs in degraded mode.", 74, 500, 900, &lv_font_montserrat_20, 0x8ca5aa);
-    label(screen, "Expected:", 74, 600, 300, &lv_font_montserrat_20, 0x7b989e);
-    label(screen, font_path_used ? font_path_used : "(unset)", 74, 640, 930, &lv_font_montserrat_20, 0x7b989e);
-    label(screen, "Voice assistant keeps working.", 74, 740, 900, &lv_font_montserrat_20, 0x8ca5aa);
-    lv_obj_t *exit = button(screen, "EXIT", 64, 1750, 285, exit_ui, NULL);
+    label(screen, "CHINESE FONT MISSING", 74, h > 1200 ? 420 : 220, 900, &lv_font_montserrat_28, 0xf2f0e8);
+    label(screen, "The panel runs in degraded mode.", 74, h > 1200 ? 500 : 300, 900, &lv_font_montserrat_20, 0x8ca5aa);
+    label(screen, "Expected:", 74, h > 1200 ? 600 : 400, 300, &lv_font_montserrat_20, 0x7b989e);
+    label(screen, font_path_used ? font_path_used : "(unset)", 74, h > 1200 ? 640 : 440, 930, &lv_font_montserrat_20, 0x7b989e);
+    label(screen, "Voice assistant keeps working.", 74, h > 1200 ? 740 : 540, 900, &lv_font_montserrat_20, 0x8ca5aa);
+    lv_obj_t *exit = button(screen, "EXIT", 64, h - 170, 285, exit_ui, NULL);
     exit_caption = lv_obj_get_child(exit, 0);
 }
 
@@ -2720,11 +2848,11 @@ static void build_ui(void) {
         return;
     }
     app_header = panel(screen, 0, 0, 1080, 185, 0x0b111a, 0);
-    label(app_header, "X I A O R U I", 74, 57, 500, &lv_font_montserrat_28, 0x8fe3c3);
+    header_brand_label = label(app_header, "X I A O R U I", 74, 57, 500, &lv_font_montserrat_28, 0x8fe3c3);
     clock_label = label(app_header, "--:--", 814, 49, 200, &lv_font_montserrat_32, 0xf2f0e8);
     date_label = label(app_header, "", 740, 95, 274, tag_font, 0x6a9499);
     lv_obj_set_style_text_align(date_label, LV_TEXT_ALIGN_RIGHT, 0);
-    label(app_header, "小瑞 · 你的端侧语音伙伴", 74, 109, 900, body_font.font, 0x7f9ea0);
+    header_subtitle_label = label(app_header, "小瑞 · 你的端侧语音伙伴", 74, 109, 900, body_font.font, 0x7f9ea0);
     build_conversation(screen);
     build_settings(screen);
     build_music_page(screen);
@@ -2734,12 +2862,12 @@ static void build_ui(void) {
     navigation_bar = panel(screen, 0, 1700, 1080, 158, 0x121a28, 34);
     lv_obj_set_style_border_width(navigation_bar, 1, 0);
     lv_obj_set_style_border_color(navigation_bar, lv_color_hex(0x27384a), 0);
-    static const char *icons[] = {"", "♫", "•••"};
-    static const char *titles[] = {"首页", "曲库", "设置"};
-    for (int index = 0; index < 3; ++index) {
+    static const char *icons[] = {"", "♫", "•••", "▶"};
+    static const char *titles[] = {"首页", "曲库", "设置", "播放"};
+    for (int index = 0; index < 4; ++index) {
         lv_obj_t *item = lv_btn_create(navigation_bar);
         navigation_items[index] = item;
-        lv_obj_set_pos(item, index * 360, 0);
+        lv_obj_set_pos(item, (index < 3 ? index : 0) * 360, 0);
         lv_obj_set_size(item, 360, 142);
         lv_obj_set_style_radius(item, 0, 0);
         lv_obj_set_style_bg_opa(item, LV_OPA_TRANSP, 0);
@@ -2765,14 +2893,507 @@ static void build_ui(void) {
         }
         lv_obj_t *caption = label(item, titles[index], 0, 76, 360, body_font.font,
                                   0xd9e9e7);
+        navigation_captions[index] = caption;
         lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
         navigation_underlines[index] = panel(item, 130, 132, 100, 6,
                                              0xffb45d, LV_RADIUS_CIRCLE);
         lv_obj_add_flag(navigation_underlines[index], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_event_cb(item, index == 1 ? open_music_library : navigation,
+        lv_event_cb_t handler = index == 1 ? open_music_library
+                              : (index == 3 ? show_music_player : navigation);
+        lv_obj_add_event_cb(item, handler,
                             LV_EVENT_CLICKED, index == 2 ? (void *)1 : NULL);
     }
+    apply_layout();
     set_active_navigation(0);
+}
+
+static void apply_layout(void) {
+    if (!fonts_ready)
+        return;
+    bool landscape = xr_display_is_landscape();
+    int W = xr_display_width();
+    int H = xr_display_height();
+    if (!landscape) {
+        lv_obj_set_pos(app_header, 0, 0);
+        lv_obj_set_size(app_header, 1080, 185);
+        lv_obj_set_pos(header_brand_label, 74, 57);
+        lv_obj_set_width(header_brand_label, 500);
+        lv_obj_set_pos(clock_label, 814, 49);
+        lv_obj_set_width(clock_label, 200);
+        lv_obj_set_pos(date_label, 740, 95);
+        lv_obj_set_width(date_label, 274);
+        lv_obj_set_pos(header_subtitle_label, 74, 109);
+        lv_obj_set_width(header_subtitle_label, 900);
+
+        lv_obj_set_pos(connection_label, 76, 1650);
+        lv_obj_set_width(connection_label, 930);
+        lv_obj_set_style_text_align(connection_label, LV_TEXT_ALIGN_LEFT, 0);
+
+        lv_obj_set_pos(navigation_bar, 0, 1700);
+        lv_obj_set_size(navigation_bar, 1080, 158);
+        lv_obj_set_style_radius(navigation_bar, 34, 0);
+        /* Portrait bottom bar: 4 evenly spaced tabs in order 首页 / 曲库 / 播放 / 设置 */
+        static const int portrait_nav_order[4] = {0, 1, 3, 2};
+        for (int slot = 0; slot < 4; ++slot) {
+            int i = portrait_nav_order[slot];
+            lv_obj_clear_flag(navigation_items[i], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_pos(navigation_items[i], slot * 270, 0);
+            lv_obj_set_size(navigation_items[i], 270, 142);
+            lv_obj_set_pos(navigation_marks[i], 0, 10);
+            lv_obj_set_width(navigation_marks[i], 270);
+            lv_obj_set_style_text_font(navigation_marks[i], title_font.font, 0);
+            lv_obj_set_pos(navigation_captions[i], 0, 76);
+            lv_obj_set_width(navigation_captions[i], 270);
+            lv_obj_set_style_text_font(navigation_captions[i], body_font.font, 0);
+            lv_obj_set_pos(navigation_underlines[i], 95, 132);
+            lv_obj_set_size(navigation_underlines[i], 80, 6);
+        }
+        for (int line = 0; line < 5; ++line) {
+            lv_obj_set_pos(navigation_home_lines[line], -(360 - 270) / 2, 0);
+            lv_obj_set_size(navigation_home_lines[line], 360, 142);
+        }
+
+        /* Conversation page (portrait) */
+        lv_obj_set_pos(conversation_page, 0, 185);
+        lv_obj_set_size(conversation_page, 1080, 1450);
+        lv_obj_set_pos(greeting_label, 58, 16);
+        lv_obj_set_width(greeting_label, 960);
+        lv_obj_set_pos(home_soundscape_card, 40, 155);
+        lv_obj_set_size(home_soundscape_card, 1000, 520);
+        for (int line = 0; line < 3; ++line)
+            lv_obj_set_size(home_soundscape_lines[line], 1000, 520);
+        lv_obj_set_y(state_chip, 365);
+        lv_obj_set_pos(voice_env_caption, 40, 464);
+        lv_obj_set_pos(voice_meter_caption, 310, 458);
+        lv_obj_set_pos(voice_meter_track, 420, 467);
+        lv_obj_set_size(voice_meter_track, 510, 8);
+
+        lv_obj_set_pos(question_card, 64, 715);
+        lv_obj_set_size(question_card, 952, 120);
+        lv_obj_set_width(question_label, 884);
+        lv_obj_set_pos(answer_card, 64, 850);
+        lv_obj_set_size(answer_card, 952, 180);
+        lv_obj_set_width(answer_label, 884);
+        lv_obj_set_pos(stop_button, 708, 10);
+
+        lv_obj_set_pos(voice_suggestions, 64, 715);
+        lv_obj_set_size(voice_suggestions, 952, 250);
+        for (int i = 0; i < 3; ++i) {
+            lv_obj_set_pos(voice_suggestion_cards[i], 24 + i * 300, 82);
+            lv_obj_set_size(voice_suggestion_cards[i], 280, 142);
+        }
+        lv_obj_set_pos(home_playing_card, 64, 1000);
+        lv_obj_set_size(home_playing_card, 952, 190);
+        lv_obj_set_width(home_playing_title, 690);
+        lv_obj_set_pos(home_playing_detail, 455, 104);
+        lv_obj_set_width(home_playing_detail, 390);
+        lv_obj_set_pos(home_playing_chevron, 870, 56);
+        lv_obj_set_pos(home_wake_card, 64, 1220);
+        lv_obj_set_size(home_wake_card, 952, 105);
+        lv_obj_set_pos(home_wake_hint, 480, 25);
+        lv_obj_set_width(home_wake_hint, 420);
+
+        /* Music library page (portrait) */
+        lv_obj_set_pos(music_library_page, 0, 185);
+        lv_obj_set_size(music_library_page, 1080, 1450);
+        lv_obj_set_pos(music_library_heading_label, 54, 32);
+        lv_obj_set_pos(music_library_status_dot, 754, 53);
+        lv_obj_set_pos(music_library_status_label, 782, 35);
+        lv_obj_set_pos(music_library_now_card, 28, 112);
+        lv_obj_set_size(music_library_now_card, 1024, 300);
+        lv_obj_set_pos(music_home_state_label, 280, 28);
+        lv_obj_set_pos(music_now_label, 280, 76);
+        lv_obj_set_width(music_now_label, 690);
+        lv_obj_set_pos(music_library_now_sub, 282, 136);
+        lv_obj_set_width(music_library_now_sub, 700);
+        lv_obj_set_pos(music_library_open_btn, 280, 184);
+        lv_obj_set_width(music_library_open_btn, 300);
+        lv_obj_set_pos(music_library_local_tab, 54, 444);
+        lv_obj_set_width(music_library_local_tab, 444);
+        lv_obj_set_pos(music_library_ma_tab, 520, 444);
+        lv_obj_set_width(music_library_ma_tab, 444);
+        lv_obj_set_pos(music_library_hint, 58, 518);
+        lv_obj_set_width(music_library_hint, 880);
+        lv_obj_set_pos(music_library_list, 54, 586);
+        lv_obj_set_size(music_library_list, 972, 820);
+        lv_obj_set_pos(music_empty_card, 54, 586);
+        lv_obj_set_size(music_empty_card, 972, 500);
+
+        /* Music player page (portrait) */
+        lv_obj_set_pos(music_page, 0, 0);
+        lv_obj_set_size(music_page, 1080, 1920);
+        lv_obj_set_pos(music_back_button, 42, 77);
+        lv_obj_set_pos(music_player_heading, 326, 82);
+        lv_obj_set_pos(music_more_button, 948, 93);
+        lv_obj_set_pos(music_status_label, 108, 160);
+        lv_obj_set_pos(music_sync_badge, 574, 160);
+        lv_obj_set_pos(music_tempo_pill, 864, 157);
+        lv_obj_set_pos(music_visualizer_glow, 52, 870);
+        lv_obj_set_size(music_visualizer_glow, 976, 92);
+        for (int i = 0; i < XR_MUSIC_VIS_BARS; ++i)
+            lv_obj_set_size(music_visualizer_bars[i], 1080, 1920);
+        lv_obj_set_pos(music_player_art, 62, 240);
+        lv_obj_set_size(music_player_art, 956, 620);
+        lv_obj_set_pos(music_title_label, 68, 977);
+        lv_obj_set_width(music_title_label, 944);
+        lv_obj_set_style_text_align(music_title_label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_pos(music_subtitle_label, 68, 1040);
+        lv_obj_set_width(music_subtitle_label, 944);
+        lv_obj_set_style_text_align(music_subtitle_label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_pos(music_progress_bar, 64, 1110);
+        lv_obj_set_size(music_progress_bar, 952, 22);
+        lv_obj_set_pos(music_elapsed_label, 64, 1139);
+        lv_obj_set_pos(music_duration_label, 836, 1139);
+        lv_obj_set_pos(music_previous_button, 190, 1224);
+        lv_obj_set_pos(music_toggle_button, 462, 1197);
+        lv_obj_set_pos(music_next_button, 710, 1224);
+        lv_obj_set_pos(music_output_card, 38, 1430);
+        lv_obj_set_size(music_output_card, 1004, 108);
+        lv_obj_set_pos(music_volume_label, 56, 1586);
+        lv_obj_set_pos(music_volume_slider, 166, 1601);
+        lv_obj_set_size(music_volume_slider, 744, 24);
+        lv_obj_set_pos(music_volume_percent_label, 948, 1586);
+        lv_obj_set_pos(music_vol_min_label, 164, 1641);
+        lv_obj_set_pos(music_vol_max_label, 840, 1641);
+
+        /* Settings page (portrait) */
+        lv_obj_set_pos(settings_page, 0, 185);
+        lv_obj_set_size(settings_page, 1080, 1450);
+        lv_obj_set_style_pad_bottom(settings_page, 32, 0);
+        lv_obj_set_pos(settings_heading_label, 74, 16);
+        lv_obj_set_pos(settings_subtitle_label, 76, 105);
+        lv_obj_set_pos(settings_pairing_card, 64, 180);
+        lv_obj_set_size(settings_pairing_card, 952, 360);
+        lv_obj_set_pos(settings_ma_card, 64, 560);
+        lv_obj_set_size(settings_ma_card, 952, 360);
+        lv_obj_set_pos(settings_sound_card, 64, 960);
+        lv_obj_set_size(settings_sound_card, 952, 590);
+        lv_obj_set_pos(settings_master_section, 20, 76);
+        lv_obj_set_size(settings_master_section, 912, 248);
+        lv_obj_set_pos(volume_label, 24, 100);
+        lv_obj_set_width(volume_label, 800);
+        lv_obj_set_style_text_align(volume_label, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_pos(volume_slider, 28, 154);
+        lv_obj_set_size(volume_slider, 820, 20);
+        lv_obj_set_pos(settings_master_min_label, 28, 194);
+        lv_obj_set_pos(settings_master_mid_label, 430, 194);
+        lv_obj_set_pos(settings_master_max_label, 790, 194);
+        lv_obj_set_pos(settings_voice_section, 20, 334);
+        lv_obj_set_size(settings_voice_section, 912, 248);
+        lv_obj_set_pos(tts_volume_label, 24, 100);
+        lv_obj_set_width(tts_volume_label, 800);
+        lv_obj_set_style_text_align(tts_volume_label, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_pos(tts_volume_slider, 28, 154);
+        lv_obj_set_size(tts_volume_slider, 820, 20);
+        lv_obj_set_pos(settings_voice_min_label, 28, 194);
+        lv_obj_set_pos(settings_voice_mid_label, 430, 194);
+        lv_obj_set_pos(settings_voice_max_label, 790, 194);
+        lv_obj_set_pos(settings_device_card, 64, 1580);
+        lv_obj_set_size(settings_device_card, 952, 550);
+        lv_obj_set_pos(settings_dev_title, 40, 38);
+        lv_obj_set_pos(settings_dev_net_cap, 40, 110);
+        lv_obj_set_pos(settings_network_status, 320, 110);
+        lv_obj_set_pos(settings_dev_svc_cap, 40, 180);
+        lv_obj_set_pos(service_label, 320, 180);
+        lv_obj_set_pos(settings_dev_state_cap, 40, 245);
+        lv_obj_set_pos(detail_volume, 320, 245);
+        lv_obj_set_pos(diagnostics_toggle, 40, 312);
+        lv_obj_set_size(diagnostics_toggle, 360, 72);
+        if (orientation_toggle) {
+            lv_obj_set_pos(orientation_toggle, 424, 312);
+            lv_obj_set_size(orientation_toggle, 360, 72);
+            lv_obj_t *cap = lv_obj_get_child(orientation_toggle, 0);
+            if (cap) lv_label_set_text(cap, "切换横屏");
+        }
+        lv_obj_set_pos(settings_notice_label, 76, 2160);
+        lv_obj_set_pos(settings_exit_button, 64, 2260);
+        lv_obj_set_width(settings_exit_button, 952);
+        lv_obj_set_pos(settings_exit_hint, 76, 2370);
+    } else {
+        /* Landscape: 240px left navigation rail + 96px top bar + dual-column workspace */
+        const int rail_w = 240;
+        const int top_h = 96;
+        const int work_x = rail_w;
+        const int work_y = top_h;
+        const int work_w = W - rail_w;
+        const int work_h = H - top_h;
+
+        lv_obj_set_pos(app_header, 0, 0);
+        lv_obj_set_size(app_header, W, top_h);
+        lv_obj_set_pos(header_brand_label, 24, 30);
+        lv_obj_set_width(header_brand_label, 210);
+        lv_obj_set_pos(header_subtitle_label, work_x + 36, 30);
+        lv_obj_set_width(header_subtitle_label, 520);
+        lv_obj_set_pos(clock_label, W - 260, 14);
+        lv_obj_set_width(clock_label, 220);
+        lv_obj_set_pos(date_label, W - 300, 56);
+        lv_obj_set_width(date_label, 260);
+
+        lv_obj_set_pos(connection_label, W - 1080, 32);
+        lv_obj_set_width(connection_label, 760);
+        lv_obj_set_style_text_align(connection_label, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_move_foreground(connection_label);
+
+        lv_obj_set_pos(navigation_bar, 0, top_h);
+        lv_obj_set_size(navigation_bar, rail_w, work_h);
+        lv_obj_set_style_radius(navigation_bar, 0, 0);
+        /* Landscape left rail: 4 large cards in order 首页 / 曲库 / 播放 / 设置 */
+        static const int nav_order[4] = {0, 1, 3, 2};
+        int nav_item_h = 196;
+        int nav_gap = 28;
+        int nav_total_h = nav_item_h * 4 + nav_gap * 3;
+        int nav_start_y = (work_h - nav_total_h) / 2;
+        if (nav_start_y < 20) nav_start_y = 20;
+        int nav_item_w = rail_w - 36;
+        for (int slot = 0; slot < 4; ++slot) {
+            int i = nav_order[slot];
+            lv_obj_clear_flag(navigation_items[i], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_pos(navigation_items[i], 18, nav_start_y + slot * (nav_item_h + nav_gap));
+            lv_obj_set_size(navigation_items[i], nav_item_w, nav_item_h);
+            lv_obj_set_pos(navigation_marks[i], 0, 28);
+            lv_obj_set_width(navigation_marks[i], nav_item_w);
+            lv_obj_set_style_text_font(navigation_marks[i], large_font.font, 0);
+            lv_obj_set_pos(navigation_captions[i], 0, 114);
+            lv_obj_set_width(navigation_captions[i], nav_item_w);
+            lv_obj_set_style_text_font(navigation_captions[i], title_font.font, 0);
+            lv_obj_set_pos(navigation_underlines[i], (nav_item_w - 108) / 2, nav_item_h - 18);
+            lv_obj_set_size(navigation_underlines[i], 108, 6);
+        }
+        /* Re-center home icon lines from 360px portrait item to 204px rail card */
+        for (int line = 0; line < 5; ++line) {
+            lv_obj_set_pos(navigation_home_lines[line], -(360 - nav_item_w) / 2, 26);
+            lv_obj_set_size(navigation_home_lines[line], 360, nav_item_h);
+        }
+
+        /* Conversation page (landscape dual-column, balanced bottom alignment) */
+        lv_obj_set_pos(conversation_page, work_x, work_y);
+        lv_obj_set_size(conversation_page, work_w, work_h);
+        int left_w = work_w * 46 / 100;
+        if (left_w > 780) left_w = 780;
+        int right_x = 36 + left_w + 32;
+        int right_w = work_w - right_x - 36;
+        int col_bottom = work_h - 36;
+
+        lv_obj_set_pos(greeting_label, 36, 16);
+        lv_obj_set_width(greeting_label, left_w);
+        int sound_h = col_bottom - 96;
+        lv_obj_set_pos(home_soundscape_card, 36, 96);
+        lv_obj_set_size(home_soundscape_card, left_w, sound_h);
+        for (int line = 0; line < 3; ++line)
+            lv_obj_set_size(home_soundscape_lines[line], left_w, sound_h);
+        lv_obj_set_y(state_chip, sound_h - 230);
+        lv_obj_set_pos(voice_env_caption, 36, sound_h - 86);
+        lv_obj_set_pos(voice_meter_caption, 204, sound_h - 92);
+        lv_obj_set_pos(voice_meter_track, 300, sound_h - 83);
+        lv_obj_set_size(voice_meter_track, left_w - 340, 8);
+
+        /* Right column: top = suggestions (idle) or Q&A (active),
+         * middle = Now Playing card, bottom = Wake-word card */
+        int top_card_h = 480;
+        lv_obj_set_pos(voice_suggestions, right_x, 28);
+        lv_obj_set_size(voice_suggestions, right_w, top_card_h);
+        for (int i = 0; i < 3; ++i) {
+            lv_obj_set_pos(voice_suggestion_cards[i], 24, 92 + i * 124);
+            lv_obj_set_size(voice_suggestion_cards[i], right_w - 48, 112);
+        }
+
+        lv_obj_set_pos(question_card, right_x, 28);
+        lv_obj_set_size(question_card, right_w, 148);
+        lv_obj_set_width(question_label, right_w - 56);
+        lv_obj_set_pos(answer_card, right_x, 196);
+        lv_obj_set_size(answer_card, right_w, top_card_h - 168);
+        lv_obj_set_width(answer_label, right_w - 56);
+        lv_obj_set_pos(stop_button, right_w - 238, 10);
+
+        int play_y = 28 + top_card_h + 28;
+        int play_h = 224;
+        lv_obj_set_pos(home_playing_card, right_x, play_y);
+        lv_obj_set_size(home_playing_card, right_w, play_h);
+        lv_obj_set_width(home_playing_title, right_w - 250);
+        lv_obj_set_pos(home_playing_detail, 400, 104);
+        lv_obj_set_width(home_playing_detail, right_w - 470);
+        lv_obj_set_pos(home_playing_chevron, right_w - 64, 68);
+
+        int wake_y = play_y + play_h + 28;
+        int wake_h = col_bottom - wake_y;
+        if (wake_h < 104) wake_h = 104;
+        lv_obj_set_pos(home_wake_card, right_x, wake_y);
+        lv_obj_set_size(home_wake_card, right_w, wake_h);
+        lv_obj_set_pos(home_wake_hint, 396, 25);
+        lv_obj_set_width(home_wake_hint, right_w - 420);
+
+        /* Music library page (landscape: left control + right wide list) */
+        lv_obj_set_pos(music_library_page, work_x, work_y);
+        lv_obj_set_size(music_library_page, work_w, work_h);
+        int lib_left_w = 590;
+        int lib_right_x = 32 + lib_left_w + 32;
+        int lib_right_w = work_w - lib_right_x - 32;
+
+        lv_obj_set_pos(music_library_heading_label, 36, 12);
+        lv_obj_set_pos(music_library_status_dot, 36, 108);
+        lv_obj_set_pos(music_library_status_label, 64, 90);
+        lv_obj_set_pos(music_library_now_card, 32, 146);
+        lv_obj_set_size(music_library_now_card, lib_left_w, 386);
+        lv_obj_set_pos(music_home_state_label, 266, 26);
+        lv_obj_set_pos(music_now_label, 266, 72);
+        lv_obj_set_width(music_now_label, lib_left_w - 294);
+        lv_obj_set_pos(music_library_now_sub, 266, 148);
+        lv_obj_set_width(music_library_now_sub, lib_left_w - 294);
+        lv_obj_set_pos(music_library_open_btn, 28, 286);
+        lv_obj_set_width(music_library_open_btn, lib_left_w - 56);
+
+        lv_obj_set_pos(music_library_local_tab, 32, 558);
+        lv_obj_set_width(music_library_local_tab, lib_left_w);
+        lv_obj_set_pos(music_library_ma_tab, 32, 638);
+        lv_obj_set_width(music_library_ma_tab, lib_left_w);
+        lv_obj_set_pos(music_library_hint, 36, 724);
+        lv_obj_set_width(music_library_hint, lib_left_w - 8);
+
+        lv_obj_set_pos(music_library_list, lib_right_x, 28);
+        lv_obj_set_size(music_library_list, lib_right_w, work_h - 56);
+        lv_obj_set_pos(music_empty_card, lib_right_x, 28);
+        lv_obj_set_size(music_empty_card, lib_right_w, 500);
+
+        /* Music player page (landscape workspace: keeps 4-tab left rail visible) */
+        lv_obj_set_pos(music_page, work_x, work_y);
+        lv_obj_set_size(music_page, work_w, work_h);
+        lv_obj_set_pos(music_back_button, 24, 18);
+        lv_obj_set_pos(music_player_heading, (work_w - 428) / 2, 24);
+        lv_obj_set_pos(music_more_button, work_w - 110, 32);
+
+        int mp_left_w = 700;
+        int mp_right_x = 36 + mp_left_w + 44;
+        int mp_right_w = work_w - mp_right_x - 40;
+        lv_obj_set_pos(music_player_art, 36, 100);
+        lv_obj_set_size(music_player_art, mp_left_w, 620);
+        lv_obj_set_pos(music_visualizer_glow, 36, 760);
+        lv_obj_set_size(music_visualizer_glow, mp_left_w, 160);
+        for (int i = 0; i < XR_MUSIC_VIS_BARS; ++i)
+            lv_obj_set_size(music_visualizer_bars[i], work_w, work_h);
+        lv_obj_set_pos(music_tempo_pill, 36 + mp_left_w - 166, 774);
+
+        lv_obj_set_pos(music_status_label, mp_right_x, 108);
+        lv_obj_set_pos(music_sync_badge, work_w - 310, 108);
+        lv_obj_set_pos(music_title_label, mp_right_x, 188);
+        lv_obj_set_width(music_title_label, mp_right_w);
+        lv_obj_set_style_text_align(music_title_label, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_pos(music_subtitle_label, mp_right_x, 258);
+        lv_obj_set_width(music_subtitle_label, mp_right_w);
+        lv_obj_set_style_text_align(music_subtitle_label, LV_TEXT_ALIGN_LEFT, 0);
+
+        lv_obj_set_pos(music_progress_bar, mp_right_x, 386);
+        lv_obj_set_size(music_progress_bar, mp_right_w, 22);
+        lv_obj_set_pos(music_elapsed_label, mp_right_x, 422);
+        lv_obj_set_pos(music_duration_label, work_w - 40 - 180, 422);
+
+        int transport_cx = mp_right_x + mp_right_w / 2;
+        lv_obj_set_pos(music_previous_button, transport_cx - 260, 514);
+        lv_obj_set_pos(music_toggle_button, transport_cx - 78, 488);
+        lv_obj_set_pos(music_next_button, transport_cx + 80, 514);
+
+        lv_obj_set_pos(music_output_card, mp_right_x, 686);
+        lv_obj_set_size(music_output_card, mp_right_w, 102);
+
+        lv_obj_set_pos(music_volume_label, mp_right_x, 830);
+        lv_obj_set_pos(music_volume_slider, mp_right_x + 104, 844);
+        lv_obj_set_size(music_volume_slider, mp_right_w - 204, 24);
+        lv_obj_set_pos(music_volume_percent_label, work_w - 40 - 76, 830);
+        lv_obj_set_pos(music_vol_min_label, mp_right_x + 104, 880);
+        lv_obj_set_pos(music_vol_max_label, work_w - 40 - 176, 880);
+
+        /* Settings page (landscape: single-screen compact dual-column, zero scroll) */
+        lv_obj_set_pos(settings_page, work_x, work_y);
+        lv_obj_set_size(settings_page, work_w, work_h);
+        lv_obj_set_style_pad_bottom(settings_page, 16, 0);
+        int set_col_w = (work_w - 40 - 40 - 32) / 2;
+        int set_right_x = 40 + set_col_w + 32;
+        int sec_w = set_col_w - 40;
+        int slider_w = sec_w - 56;
+
+        lv_obj_set_pos(settings_heading_label, 40, 12);
+        lv_obj_set_pos(settings_subtitle_label, 520, 38);
+
+        /* Left Top: Sound card (402px tall -> 92..494) */
+        lv_obj_set_pos(settings_sound_card, 40, 92);
+        lv_obj_set_size(settings_sound_card, set_col_w, 402);
+
+        lv_obj_set_pos(settings_master_section, 20, 68);
+        lv_obj_set_size(settings_master_section, sec_w, 154);
+        lv_obj_set_pos(volume_label, sec_w - 360, 12);
+        lv_obj_set_width(volume_label, 336);
+        lv_obj_set_style_text_align(volume_label, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_pos(volume_slider, 28, 100);
+        lv_obj_set_size(volume_slider, slider_w, 18);
+        lv_obj_set_pos(settings_master_min_label, 28, 122);
+        lv_obj_set_pos(settings_master_mid_label, 28 + slider_w / 2 - 20, 122);
+        lv_obj_set_pos(settings_master_max_label, sec_w - 76, 122);
+
+        lv_obj_set_pos(settings_voice_section, 20, 234);
+        lv_obj_set_size(settings_voice_section, sec_w, 154);
+        lv_obj_set_pos(tts_volume_label, sec_w - 360, 12);
+        lv_obj_set_width(tts_volume_label, 336);
+        lv_obj_set_style_text_align(tts_volume_label, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_pos(tts_volume_slider, 28, 100);
+        lv_obj_set_size(tts_volume_slider, slider_w, 18);
+        lv_obj_set_pos(settings_voice_min_label, 28, 122);
+        lv_obj_set_pos(settings_voice_mid_label, 28 + slider_w / 2 - 20, 122);
+        lv_obj_set_pos(settings_voice_max_label, sec_w - 76, 122);
+
+        /* Left Middle: Device card (328px tall -> 514..842) */
+        lv_obj_set_pos(settings_device_card, 40, 514);
+        lv_obj_set_size(settings_device_card, set_col_w, 328);
+        lv_obj_set_pos(settings_dev_title, 36, 20);
+        lv_obj_set_pos(settings_dev_net_cap, 36, 78);
+        lv_obj_set_pos(settings_network_status, 240, 78);
+        lv_obj_set_pos(settings_dev_svc_cap, 36, 130);
+        lv_obj_set_pos(service_label, 240, 130);
+        lv_obj_set_pos(settings_dev_state_cap, 36, 182);
+        lv_obj_set_pos(detail_volume, 240, 182);
+        lv_obj_set_pos(diagnostics_toggle, 36, 240);
+        lv_obj_set_size(diagnostics_toggle, 340, 64);
+        if (orientation_toggle) {
+            lv_obj_set_pos(orientation_toggle, 396, 240);
+            lv_obj_set_size(orientation_toggle, 340, 64);
+            lv_obj_t *cap = lv_obj_get_child(orientation_toggle, 0);
+            if (cap) lv_label_set_text(cap, "切换竖屏");
+        }
+
+        /* Left Bottom: Exit button (862..934 -> fits inside 984px!) */
+        lv_obj_set_pos(settings_exit_button, 40, 862);
+        lv_obj_set_width(settings_exit_button, set_col_w);
+
+        /* Right Column: Pairing (92..452) + MA (472..832) + Notices (858..934) */
+        lv_obj_set_pos(settings_pairing_card, set_right_x, 92);
+        lv_obj_set_size(settings_pairing_card, set_col_w, 360);
+        lv_obj_set_pos(settings_ma_card, set_right_x, 472);
+        lv_obj_set_size(settings_ma_card, set_col_w, 360);
+        lv_obj_set_pos(settings_notice_label, set_right_x, 856);
+        lv_obj_set_width(settings_notice_label, set_col_w);
+        lv_obj_set_pos(settings_exit_hint, set_right_x, 900);
+        lv_obj_set_width(settings_exit_hint, set_col_w);
+    }
+
+    home_soundscape_drawn = false;
+    update_home_soundscape(0, 0);
+    music_vis_idle_settled = false;
+    update_music_visualizer(NULL, 0, false);
+    if (state_label)
+        layout_state_chip(lv_label_get_text(state_label), state_palette[0]);
+    if (pairing_qr_canvas)
+        pairing_set_layout(!lv_obj_has_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN));
+    update_settings_diagnostics_layout();
+}
+
+static void on_display_resized(int width, int height) {
+    (void)width;
+    (void)height;
+    apply_layout();
+    if (music_track_count > 0 && music_library_list) {
+        /* Rebuild track rows to match the new list width. */
+        clear_music_track_widgets();
+        for (unsigned long index = 0; index < music_track_count; ++index)
+            build_music_track_row(index);
+    }
 }
 
 static void refresh(lv_timer_t *timer) {
@@ -2959,7 +3580,9 @@ static void refresh(lv_timer_t *timer) {
     uint32_t accent = connected || demo ? state_palette[state] : 0x506369;
     if (voice_meter_fill) {
         static uint32_t displayed_meter_color = UINT32_MAX;
-        int meter_width = connected ? ui_level * 510 / 100 : 0;
+        int track_w = voice_meter_track ? (int)lv_obj_get_width(voice_meter_track) : 510;
+        if (track_w < 100) track_w = 510;
+        int meter_width = connected ? ui_level * track_w / 100 : 0;
         if (ui_level > 0 && meter_width < 4) meter_width = 4;
         if (lv_obj_get_width(voice_meter_fill) != meter_width)
             lv_obj_set_width(voice_meter_fill, meter_width);
@@ -3038,6 +3661,11 @@ int main(int argc, char **argv) {
     else
         snprintf(pairing_rotate_path, sizeof(pairing_rotate_path),
                  "/data/xiaorui/snapcast/music-state/pairing-rotate.request");
+    const char *orientation = getenv("XR_UI_ORIENTATION");
+    if (orientation && !strcmp(orientation, "landscape"))
+        xr_display_set_initial_size(XR_UI_LANDSCAPE_WIDTH, XR_UI_LANDSCAPE_HEIGHT);
+    else if (orientation && !strcmp(orientation, "portrait"))
+        xr_display_set_initial_size(XR_UI_WIDTH, XR_UI_HEIGHT);
     for (int index = 1; index < argc; index++)
     {
         if (!strcmp(argv[index], "--demo"))
@@ -3048,16 +3676,21 @@ int main(int argc, char **argv) {
             show_music = true;
         else if (!strcmp(argv[index], "--library"))
             show_library = true;
+        else if (!strcmp(argv[index], "--landscape"))
+            xr_display_set_initial_size(XR_UI_LANDSCAPE_WIDTH, XR_UI_LANDSCAPE_HEIGHT);
+        else if (!strcmp(argv[index], "--portrait"))
+            xr_display_set_initial_size(XR_UI_WIDTH, XR_UI_HEIGHT);
         else if (!strcmp(argv[index], "--snapshot") && index + 1 < argc)
             snapshot = argv[++index];
         else
         {
-            fprintf(stderr, "usage: %s [--demo] [--settings] [--music] [--library] [--snapshot output.ppm]\n", argv[0]);
+            fprintf(stderr, "usage: %s [--demo] [--settings] [--music] [--library] [--landscape|--portrait] [--snapshot output.ppm]\n", argv[0]);
             return 2;
         }
     }
     font_path_used = font_path;
     started_ms = monotonic_ms();
+    xr_display_set_resize_cb(on_display_resized);
     if (xr_display_open(snapshot != NULL) != 0)
     {
         fprintf(stderr, "[ui] cannot initialize Wayland/LVGL display\n");
@@ -3104,6 +3737,7 @@ int main(int argc, char **argv) {
     {
         lv_obj_add_flag(conversation_page, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(settings_page, LV_OBJ_FLAG_HIDDEN);
+        set_active_navigation(2);
     }
     if (fonts_ready && show_music)
         open_music_page(NULL);
@@ -3132,7 +3766,9 @@ int main(int argc, char **argv) {
     if (!demo && pthread_create(&music_ma_status_thread, NULL,
                                 music_ma_status_worker, NULL) == 0)
         music_ma_status_thread_started = true;
-    fprintf(stderr, "[ui] ready: 1080x1920, Wayland touch, demo=%d\n", demo);
+    fprintf(stderr, "[ui] ready: %dx%d (%s), Wayland touch, demo=%d\n",
+            xr_display_width(), xr_display_height(),
+            xr_display_is_landscape() ? "landscape" : "portrait", demo);
     result = 0;
     while (!interrupted)
     {
