@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -93,6 +94,7 @@ static lv_obj_t *music_empty_title;
 static lv_obj_t *music_empty_detail;
 static lv_obj_t *music_now_label;
 static lv_obj_t *music_home_art;
+static lv_obj_t *music_art_frame;
 static lv_obj_t *music_player_art;
 static lv_obj_t *music_back_button;
 static lv_obj_t *music_player_heading;
@@ -973,9 +975,9 @@ static uint32_t read_le_u32(const unsigned char *bytes) {
            ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
 }
 
-static bool load_music_cover(lv_color32_t *buffer, int width, int height) {
-    const char *path = getenv("XR_UI_MUSIC_COVER");
-    if (!path || !path[0]) path = "/data/xiaorui-ui/music-cover.bmp";
+static bool load_music_cover_from_path(const char *path, lv_color32_t *buffer,
+                                       int width, int height) {
+    if (!path || !path[0]) return false;
     FILE *file = fopen(path, "rb");
     if (!file) return false;
     unsigned char header[54];
@@ -1009,6 +1011,75 @@ static bool load_music_cover(lv_color32_t *buffer, int width, int height) {
     }
     free(row); fclose(file);
     return ok;
+}
+
+static bool load_music_cover(lv_color32_t *buffer, int width, int height) {
+    const char *path = getenv("XR_UI_MUSIC_COVER");
+    if (!path || !path[0]) path = "/data/xiaorui-ui/music-cover.bmp";
+    return load_music_cover_from_path(path, buffer, width, height);
+}
+
+static void apply_cover_ambient_theme(void) {
+    unsigned long r_sum = 0, g_sum = 0, b_sum = 0, count = 0;
+    const int crop_x = (956 - 620) / 2;
+    for (int y = 20; y < 600; y += 16) {
+        for (int x = crop_x + 20; x < crop_x + 600; x += 16) {
+            lv_color32_t px = music_art_large[y * 956 + x];
+            r_sum += px.ch.red;
+            g_sum += px.ch.green;
+            b_sum += px.ch.blue;
+            count++;
+        }
+    }
+    if (!count) return;
+    uint32_t dom = ((uint32_t)(r_sum / count) << 16) |
+                   ((uint32_t)(g_sum / count) << 8) |
+                   (uint32_t)(b_sum / count);
+    if (music_page) {
+        uint32_t top_tint = mix_color(0x0a1220, dom, 24);
+        lv_obj_set_style_bg_color(music_page, lv_color_hex(top_tint), 0);
+        lv_obj_set_style_bg_grad_color(music_page, lv_color_hex(0x0a1220), 0);
+        lv_obj_set_style_bg_grad_dir(music_page, LV_GRAD_DIR_VER, 0);
+    }
+    if (music_visualizer_glow) {
+        uint32_t glow = mix_color(0x3f3340, dom, 55);
+        lv_obj_set_style_bg_color(music_visualizer_glow, lv_color_hex(glow), 0);
+    }
+}
+
+static void make_music_cover_thumbnail(void);
+
+static void refresh_dynamic_music_cover(uint64_t now_ms) {
+    static uint64_t last_check_ms = 0;
+    static time_t last_mtime = 0;
+    static off_t last_size = 0;
+    if (demo || now_ms - last_check_ms < 2000)
+        return;
+    last_check_ms = now_ms;
+    const char *path = getenv("XR_UI_DYNAMIC_COVER_FILE");
+    if (!path || !path[0]) path = "/tmp/xiaorui-ma-cover.bmp";
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size <= 54)
+        return;
+    if (st.st_mtime == last_mtime && st.st_size == last_size)
+        return;
+    if (!load_music_cover_from_path(path, music_art_large, 956, 620))
+        return;
+    last_mtime = st.st_mtime;
+    last_size = st.st_size;
+    music_art_loaded = true;
+    make_music_cover_thumbnail();
+    if (music_player_art) {
+        lv_canvas_set_buffer(music_player_art, music_art_large, 956, 620,
+                             LV_IMG_CF_TRUE_COLOR_ALPHA);
+        lv_obj_invalidate(music_player_art);
+    }
+    if (music_home_art) {
+        lv_canvas_set_buffer(music_home_art, music_art_small, 220, 220,
+                             LV_IMG_CF_TRUE_COLOR_ALPHA);
+        lv_obj_invalidate(music_home_art);
+    }
+    apply_cover_ambient_theme();
 }
 
 static void make_music_cover_thumbnail(void) {
@@ -2634,11 +2705,14 @@ static void build_music_page(lv_obj_t *screen) {
     }
     music_vis_idle_settled = false;
     update_music_visualizer(NULL, 0, false);
-    music_player_art = lv_canvas_create(music_page);
-    lv_obj_set_pos(music_player_art, 62, 240);
+    music_art_frame = panel(music_page, 62, 240, 956, 620, 0x0a1220, 34);
+    lv_obj_set_style_clip_corner(music_art_frame, true, 0);
+    lv_obj_set_style_border_width(music_art_frame, 1, 0);
+    lv_obj_set_style_border_color(music_art_frame, lv_color_hex(0x3a4d62), 0);
+    lv_obj_set_style_border_opa(music_art_frame, LV_OPA_50, 0);
+    music_player_art = lv_canvas_create(music_art_frame);
+    lv_obj_set_pos(music_player_art, 0, 0);
     lv_obj_set_size(music_player_art, 956, 620);
-    lv_obj_set_style_radius(music_player_art, 34, 0);
-    lv_obj_set_style_clip_corner(music_player_art, true, 0);
     draw_music_art(music_player_art, music_art_large, 956, 620);
     music_art_loaded = load_music_cover(music_art_large, 956, 620);
     if (music_art_loaded)
@@ -3200,7 +3274,9 @@ static void apply_layout(void) {
         lv_obj_set_size(music_visualizer_glow, 976, 92);
         for (int i = 0; i < XR_MUSIC_VIS_BARS; ++i)
             lv_obj_set_size(music_visualizer_bars[i], 1080, 1920);
-        lv_obj_set_pos(music_player_art, 62, 240);
+        lv_obj_set_pos(music_art_frame, 62, 240);
+        lv_obj_set_size(music_art_frame, 956, 620);
+        lv_obj_set_pos(music_player_art, 0, 0);
         lv_obj_set_size(music_player_art, 956, 620);
         lv_obj_set_pos(music_title_label, 68, 977);
         lv_obj_set_width(music_title_label, 944);
@@ -3422,16 +3498,22 @@ static void apply_layout(void) {
         lv_obj_set_pos(music_player_heading, (work_w - 428) / 2, 24);
         lv_obj_set_pos(music_more_button, work_w - 110, 32);
 
-        int mp_left_w = 700;
-        int mp_right_x = 36 + mp_left_w + 44;
-        int mp_right_w = work_w - mp_right_x - 40;
-        lv_obj_set_pos(music_player_art, 36, 100);
-        lv_obj_set_size(music_player_art, mp_left_w, 620);
-        lv_obj_set_pos(music_visualizer_glow, 36, 760);
-        lv_obj_set_size(music_visualizer_glow, mp_left_w, 160);
+        int mp_art_w = 660;
+        int mp_art_h = 620;
+        int mp_art_x = 56;
+        int mp_art_y = (work_h - mp_art_h) / 2;
+        if (mp_art_y < 84) mp_art_y = 84;
+        int mp_right_x = mp_art_x + mp_art_w + 52;
+        int mp_right_w = work_w - mp_right_x - 44;
+        lv_obj_set_pos(music_art_frame, mp_art_x, mp_art_y);
+        lv_obj_set_size(music_art_frame, mp_art_w, mp_art_h);
+        lv_obj_set_pos(music_player_art, -(956 - mp_art_w) / 2, 0);
+        lv_obj_set_size(music_player_art, 956, 620);
+        lv_obj_set_pos(music_visualizer_glow, mp_art_x, mp_art_y + mp_art_h + 24);
+        lv_obj_set_size(music_visualizer_glow, mp_art_w, 110);
         for (int i = 0; i < XR_MUSIC_VIS_BARS; ++i)
             lv_obj_set_size(music_visualizer_bars[i], work_w, work_h);
-        lv_obj_set_pos(music_tempo_pill, 36 + mp_left_w - 166, 774);
+        lv_obj_set_pos(music_tempo_pill, mp_art_x + mp_art_w - 166, mp_art_y + 18);
 
         lv_obj_set_pos(music_status_label, mp_right_x, 108);
         lv_obj_set_pos(music_sync_badge, work_w - 310, 108);
@@ -3571,6 +3653,7 @@ static void refresh(lv_timer_t *timer) {
     if (!fonts_ready)
         return;
     refresh_music(now_ms);
+    refresh_dynamic_music_cover(now_ms);
     refresh_header();
     refresh_pairing_info(now_ms);
     refresh_settings_ma(now_ms);

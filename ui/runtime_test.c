@@ -903,8 +903,10 @@ static void test_native_music_page(void) {
     assert(music_seek_target_seconds(125.5, 1200) == 125);
     assert(music_seek_target_seconds(180.0, 1000) == 179);
     lv_obj_update_layout(music_page);
-    assert(lv_obj_get_x(music_player_art) == 62);
-    assert(lv_obj_get_y(music_player_art) == 240);
+    assert(lv_obj_get_x(music_art_frame) == 62);
+    assert(lv_obj_get_y(music_art_frame) == 240);
+    assert(lv_obj_get_width(music_art_frame) == 956);
+    assert(lv_obj_get_height(music_art_frame) == 620);
     assert(lv_obj_get_width(music_player_art) == 956);
     assert(lv_obj_get_height(music_player_art) == 620);
     assert(lv_canvas_get_img(music_player_art)->header.cf == LV_IMG_CF_TRUE_COLOR_ALPHA);

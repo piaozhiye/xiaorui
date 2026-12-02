@@ -484,11 +484,24 @@ def status_snapshot(conn):
             queue_size = max(0, int(queue.get("queue_size", 0) or 0))
         except (TypeError, ValueError, OverflowError):
             queue_size = 0
+    image_url = ""
+    image_candidates = []
+    if isinstance(queue_item.get("image"), dict):
+        image_candidates.append(queue_item["image"])
+    meta_images = (media_item.get("metadata") or {}).get("images")
+    if isinstance(meta_images, list):
+        image_candidates.extend(img for img in meta_images if isinstance(img, dict))
+    for img in image_candidates:
+        path = img.get("path")
+        if isinstance(path, str) and len(path) <= 1024 and path.startswith(("http://", "https://")):
+            image_url = path
+            break
     return {
         "ok": True, "state": state,
         "title": title or display_name,
         "uri": str(item.get("uri") or ""),
         "artist": artist, "album": str(album or ""),
+        "image_url": image_url,
         "position_seconds": nonnegative_number(queue.get("elapsed_time")),
         "duration_seconds": nonnegative_number(item.get("duration")),
         "index": int(queue.get("current_index", queue.get("index", 0)) or 0),

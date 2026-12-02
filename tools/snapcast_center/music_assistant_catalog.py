@@ -1,11 +1,14 @@
 """Narrow native-screen adapter for the board's configured Music Assistant."""
+import ctypes
 import os
 import json
 import shlex
 import stat
+import struct
 import sys
 import tempfile
 import threading
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,6 +17,10 @@ class MusicAssistantCatalog:
     def __init__(self, credentials_path=None):
         self._media = {}
         self._lock = threading.RLock()
+        self._cover_url = ""
+        self._cover_inflight = False
+        self.cover_output_path = Path(os.environ.get(
+            "XR_UI_DYNAMIC_COVER_FILE", "/tmp/xiaorui-ma-cover.bmp"))
         self.credentials_path = Path(credentials_path or os.environ.get(
             "XR_MA_CREDENTIALS_FILE",
             "/data/xiaorui/snapcast/music-state/private/ma-credentials.json"))
@@ -252,11 +259,146 @@ class MusicAssistantCatalog:
         client, conn = self._client()
         return client.control(conn, action, volume=volume)
 
+    def _schedule_cover_update(self, image_url):
+        if not isinstance(image_url, str) or not image_url.startswith(("http://", "https://")):
+            return
+        with self._lock:
+            if image_url == self._cover_url or self._cover_inflight:
+                return
+            self._cover_inflight = True
+        worker = threading.Thread(
+            target=self._fetch_and_render_cover, args=(image_url,), daemon=True)
+        worker.start()
+
+    @staticmethod
+    def _decode_jpeg_bgr(data):
+        import numpy as np
+        lib = None
+        for name in ("libturbojpeg.so.0", "libturbojpeg.so"):
+            try:
+                lib = ctypes.CDLL(name)
+                break
+            except OSError:
+                continue
+        if lib is None:
+            return None
+        lib.tjInitDecompress.restype = ctypes.c_void_p
+        lib.tjDestroy.argtypes = [ctypes.c_void_p]
+        lib.tjDecompressHeader3.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+        ]
+        lib.tjDecompress2.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_ulong,
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int,
+        ]
+        handle = lib.tjInitDecompress()
+        if not handle:
+            return None
+        try:
+            w = ctypes.c_int()
+            h = ctypes.c_int()
+            subsamp = ctypes.c_int()
+            colorspace = ctypes.c_int()
+            if lib.tjDecompressHeader3(
+                handle, data, len(data), ctypes.byref(w), ctypes.byref(h),
+                ctypes.byref(subsamp), ctypes.byref(colorspace),
+            ) != 0:
+                return None
+            width, height = w.value, h.value
+            if width <= 0 or height <= 0 or width > 4096 or height > 4096:
+                return None
+            buf = np.empty((height, width, 3), dtype=np.uint8)
+            # TJPF_BGR = 1
+            if lib.tjDecompress2(
+                handle, data, len(data), buf.ctypes.data,
+                width, 0, height, 1, 0,
+            ) != 0:
+                return None
+            return buf
+        finally:
+            lib.tjDestroy(handle)
+
+    @staticmethod
+    def _render_cover_bmp_bytes(bgr):
+        import numpy as np
+        h, w, _ = bgr.shape
+        out_w, out_h = 956, 620
+
+        def resize_nn(img, th, tw):
+            ys = np.linspace(0, img.shape[0] - 1, th).astype(np.int32)
+            xs = np.linspace(0, img.shape[1] - 1, tw).astype(np.int32)
+            return img[ys][:, xs]
+
+        # Frosted darkened background from downsampled cover
+        tiny = resize_nn(bgr, 24, 36).astype(np.float32) * 0.42
+        bg = resize_nn(tiny.astype(np.uint8), out_h, out_w)
+
+        # Sharp centered cover preserving aspect ratio inside 620x620
+        scale = min(620.0 / w, 620.0 / h)
+        fg_w = max(1, min(620, int(round(w * scale))))
+        fg_h = max(1, min(620, int(round(h * scale))))
+        fg = resize_nn(bgr, fg_h, fg_w)
+        ox = (out_w - fg_w) // 2
+        oy = (out_h - fg_h) // 2
+        bg[oy:oy + fg_h, ox:ox + fg_w] = fg
+
+        # 24-bit uncompressed bottom-up BMP (956*3 = 2868, already 4-byte aligned)
+        pixels = np.ascontiguousarray(bg[::-1]).tobytes()
+        file_size = 54 + len(pixels)
+        header = struct.pack(
+            "<2sIHHI", b"BM", file_size, 0, 0, 54
+        ) + struct.pack(
+            "<IiiHHIIiiII", 40, out_w, out_h, 1, 24, 0, len(pixels),
+            2835, 2835, 0, 0,
+        )
+        return header + pixels
+
+    def _fetch_and_render_cover(self, image_url):
+        bmp_tmp = None
+        success = False
+        try:
+            req = urllib.request.Request(
+                image_url, headers={"User-Agent": "XiaoruiMusic/1.0"})
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                data = resp.read(4 * 1024 * 1024 + 1)
+            if not data or len(data) > 4 * 1024 * 1024:
+                return
+            bgr = self._decode_jpeg_bgr(data)
+            if bgr is None:
+                return
+            bmp_bytes = self._render_cover_bmp_bytes(bgr)
+            self.cover_output_path.parent.mkdir(parents=True, exist_ok=True)
+            fd_bmp, bmp_tmp = tempfile.mkstemp(
+                prefix=".ma-cover-bmp.", suffix=".bmp", dir=self.cover_output_path.parent)
+            with os.fdopen(fd_bmp, "wb") as stream:
+                stream.write(bmp_bytes)
+                stream.flush()
+            os.chmod(bmp_tmp, 0o644)
+            os.replace(bmp_tmp, self.cover_output_path)
+            bmp_tmp = None
+            success = True
+        except Exception:
+            pass
+        finally:
+            if bmp_tmp:
+                try:
+                    os.unlink(bmp_tmp)
+                except OSError:
+                    pass
+            with self._lock:
+                if success:
+                    self._cover_url = image_url
+                self._cover_inflight = False
+
     def status(self):
         client, conn = self._client()
         result = client.status_snapshot(conn)
         if not result.get("ok"):
             return result
+        self._schedule_cover_update(result.get("image_url", ""))
         return {"ok": True, "queue": {
             "state": result.get("state", "idle"),
             "current_title": result.get("title", ""),
@@ -264,6 +406,7 @@ class MusicAssistantCatalog:
             "source": self._source_label(result.get("uri") or ""),
             "current_artist": result.get("artist", ""),
             "current_album": result.get("album", ""),
+            "image_url": result.get("image_url", ""),
             "position_seconds": result.get("position_seconds"),
             "position_updated_at": result.get("position_updated_at"),
             "duration_seconds": result.get("duration_seconds"),
