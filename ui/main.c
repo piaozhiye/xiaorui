@@ -240,12 +240,17 @@ static void clear_music_track_widgets(void) {
     }
 }
 
+static bool music_vis_idle_settled = false;
+
 static void update_music_visualizer(const uint32_t *bands, uint32_t energy,
                                     bool active) {
+    if (!active && music_vis_idle_settled)
+        return;
     const int left = 72;
     const int right = 1008;
     const int baseline = 930;
     const int max_height = 66;
+    bool all_zero = !active;
     for (int index = 0; index < XR_MUSIC_VIS_BARS; ++index) {
         float target = 0.0f;
         float raw = 0.0f;
@@ -264,6 +269,10 @@ static void update_music_visualizer(const uint32_t *bands, uint32_t energy,
         float smoothing = target > music_visualizer_levels[index] ? 0.72f : 0.18f;
         music_visualizer_levels[index] +=
             (target - music_visualizer_levels[index]) * smoothing;
+        if (!active && music_visualizer_levels[index] < 0.5f)
+            music_visualizer_levels[index] = 0.0f;
+        if (music_visualizer_levels[index] > 0.0f)
+            all_zero = false;
         int x = left + index * (right - left) / (XR_MUSIC_VIS_BARS - 1);
         music_visualizer_points[index][0] = (lv_point_t){
             x, baseline};
@@ -281,6 +290,7 @@ static void update_music_visualizer(const uint32_t *bands, uint32_t energy,
         int opacity = active ? 10 + (int)(energy * 38 / 255) : 4;
         lv_obj_set_style_bg_opa(music_visualizer_glow, (lv_opa_t)opacity, 0);
     }
+    music_vis_idle_settled = all_zero;
 }
 
 /* Beat, tonal balance and bass update the outer halo while the bands animate. */
@@ -1910,7 +1920,17 @@ static void refresh_header(void) {
     }
 }
 
+static bool home_soundscape_drawn = false;
+static int home_soundscape_last_level = -1;
+static uint64_t home_soundscape_last_ms = 0;
+
 static void update_home_soundscape(int level, uint64_t now_ms) {
+    if (home_soundscape_drawn && level == home_soundscape_last_level &&
+        (level == 0 || now_ms == home_soundscape_last_ms))
+        return;
+    home_soundscape_drawn = true;
+    home_soundscape_last_level = level;
+    home_soundscape_last_ms = now_ms;
     const float pi = 3.14159265359f;
     const int point_count = 41;
     const int left = 72;
@@ -1967,6 +1987,7 @@ static void build_conversation(lv_obj_t *screen) {
         lv_obj_set_style_line_opa(home_soundscape_lines[line],
                                   line == 1 ? LV_OPA_80 : LV_OPA_50, 0);
     }
+    home_soundscape_drawn = false;
     update_home_soundscape(0, 0);
 
     state_chip = panel(home_soundscape_card, 0, 365, 240, 58,
@@ -2408,6 +2429,7 @@ static void build_music_page(lv_obj_t *screen) {
         lv_obj_set_style_line_color(music_visualizer_bars[index],
                                     lv_color_hex(visualizer_color(index)), 0);
     }
+    music_vis_idle_settled = false;
     update_music_visualizer(NULL, 0, false);
     music_player_art = lv_canvas_create(music_page);
     lv_obj_set_pos(music_player_art, 62, 240);
@@ -2936,12 +2958,17 @@ static void refresh(lv_timer_t *timer) {
     if (ui_level > 100) ui_level = 100;
     uint32_t accent = connected || demo ? state_palette[state] : 0x506369;
     if (voice_meter_fill) {
+        static uint32_t displayed_meter_color = UINT32_MAX;
         int meter_width = connected ? ui_level * 510 / 100 : 0;
         if (ui_level > 0 && meter_width < 4) meter_width = 4;
         if (lv_obj_get_width(voice_meter_fill) != meter_width)
             lv_obj_set_width(voice_meter_fill, meter_width);
-        lv_obj_set_style_bg_color(voice_meter_fill,
-                                  lv_color_hex(connected ? accent : 0x536273), 0);
+        uint32_t meter_color = connected ? accent : 0x536273;
+        if (meter_color != displayed_meter_color) {
+            displayed_meter_color = meter_color;
+            lv_obj_set_style_bg_color(voice_meter_fill,
+                                      lv_color_hex(meter_color), 0);
+        }
     }
     int wave_level = connected || demo ? ui_level : 0;
     if (state == XR_UI_SPEAKING && wave_level < 22) wave_level = 22;
