@@ -25,6 +25,8 @@ static char received_ma_status[512];
 static char received_ma_control[512];
 static char received_ma_error[512];
 static char received_ma_library_error[512];
+static char received_ma_playlists[512];
+static char received_ma_playlist_tracks[512];
 
 static void test_send_to_closed_peer_does_not_raise_sigpipe(void)
 {
@@ -39,7 +41,7 @@ static void test_send_to_closed_peer_does_not_raise_sigpipe(void)
 static void *fake_server(void *unused)
 {
     (void)unused;
-    for (int turn = 0; turn < 12; ++turn) {
+    for (int turn = 0; turn < 14; ++turn) {
         int client = accept(listen_fd, NULL, NULL);
         assert(client >= 0);
         char request[1024] = {0};
@@ -66,6 +68,10 @@ static void *fake_server(void *unused)
             snprintf(received_ma_error, sizeof(received_ma_error), "%s", request);
         if (turn == 11)
             snprintf(received_ma_library_error, sizeof(received_ma_library_error), "%s", request);
+        if (turn == 12)
+            snprintf(received_ma_playlists, sizeof(received_ma_playlists), "%s", request);
+        if (turn == 13)
+            snprintf(received_ma_playlist_tracks, sizeof(received_ma_playlist_tracks), "%s", request);
         if (turn == 5) {
             const struct timespec delay = {.tv_sec = 0, .tv_nsec = 500000000};
             nanosleep(&delay, NULL);
@@ -92,11 +98,16 @@ static void *fake_server(void *unused)
                                                 ? "{\"ok\":true,\"response\":\"暂停了\"}"
                                                 : turn == 10
                                                     ? "{\"ok\":false,\"error\":\"MA source failed\"}"
-                                                    : "{\"ok\":false,\"error\":\"访问令牌无效或已过期，请联系管理员更新设备连接配置。\"}";
+                                                    : turn == 11
+                                                        ? "{\"ok\":false,\"error\":\"访问令牌无效或已过期，请联系管理员更新设备连接配置。\"}"
+                                                        : turn == 12
+                                                            ? "{\"ok\":true,\"tracks\":[{\"id\":\"library://playlist/9\",\"title\":\"我喜欢\",\"artist\":\"QQ 音乐歌单\",\"source\":\"QQ 音乐\",\"format\":\"playlist\",\"duration_seconds\":0}]}"
+                                                            : "{\"ok\":true,\"tracks\":[{\"id\":\"qqmusic://track/9\",\"title\":\"夜曲\",\"artist\":\"周杰伦\",\"album\":\"十一月的萧邦\",\"source\":\"QQ 音乐\",\"duration_seconds\":226}]}";
         char reply[512];
         int length = snprintf(reply, sizeof(reply),
             "HTTP/1.1 %d %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
-            turn >= 10 ? 503 : 200, turn >= 10 ? "Service Unavailable" : "OK",
+            (turn == 10 || turn == 11) ? 503 : 200,
+            (turn == 10 || turn == 11) ? "Service Unavailable" : "OK",
             strlen(body), body);
         assert(length > 0 && (size_t)length < sizeof(reply));
         assert(send(client, reply, (size_t)length, 0) == length);
@@ -171,6 +182,14 @@ int main(void)
                                       library_error, sizeof(library_error)) < 0);
     assert(strcmp(library_error,
                   "访问令牌无效或已过期，请联系管理员更新设备连接配置。") == 0);
+    assert(xr_music_client_ma_playlists(tracks, XR_MUSIC_LIBRARY_CAP, &count,
+                                        library_error, sizeof(library_error)) == 0);
+    assert(count == 1 && strcmp(tracks[0].id, "library://playlist/9") == 0);
+    assert(strcmp(tracks[0].title, "我喜欢") == 0);
+    assert(xr_music_client_ma_playlist_tracks("library://playlist/9",
+                                              tracks, XR_MUSIC_LIBRARY_CAP, &count,
+                                              library_error, sizeof(library_error)) == 0);
+    assert(count == 1 && strcmp(tracks[0].title, "夜曲") == 0);
     assert(pthread_join(thread, NULL) == 0);
     assert(strstr(received, "POST /api/voice HTTP/1.1") != NULL);
     assert(strstr(received, "{\"action\":\"status\"}") != NULL);
@@ -190,6 +209,10 @@ int main(void)
     assert(strstr(received_ma_error, "POST /api/ma/control HTTP/1.1") != NULL);
     assert(strstr(received_ma_library_error,
                   "GET /api/ma/library?page=0&page_size=24 HTTP/1.1") != NULL);
+    assert(strstr(received_ma_playlists,
+                  "GET /api/ma/playlists?page=0&page_size=24 HTTP/1.1") != NULL);
+    assert(strstr(received_ma_playlist_tracks,
+                  "GET /api/ma/playlist/tracks?page=0&page_size=24&uri=library%3A%2F%2Fplaylist%2F9 HTTP/1.1") != NULL);
     assert(xr_music_client_request("arbitrary", 0, response, sizeof(response)) < 0);
     close(listen_fd);
     puts("music client protocol tests passed");

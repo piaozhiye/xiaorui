@@ -149,6 +149,20 @@ class FakeMusicAssistantCatalog:
         self.active = True
         return {"ok": True, "response": "正在播放晴天"}
 
+    def playlists(self, offset=0, limit=24):
+        items = [{"id": "library://playlist/9", "title": "我喜欢",
+                  "artist": "QQ 音乐歌单", "album": "点击查看曲目",
+                  "format": "playlist", "source": "QQ 音乐", "duration_seconds": 0}]
+        return {"tracks": items[offset:offset + limit], "total": len(items),
+                "has_more": False}
+
+    def playlist_tracks(self, playlist_uri, page=0, limit=24):
+        self.last_playlist_uri = playlist_uri
+        tracks = [{"id": "qqmusic://track/one", "title": "晴天",
+                   "artist": "周杰伦", "album": "叶惠美",
+                   "source": "QQ 音乐", "duration_seconds": 269}]
+        return {"tracks": tracks[:limit], "total": len(tracks), "has_more": False}
+
     def control(self, action, volume=None):
         self.controls.append((action, volume))
         if action == "stop":
@@ -893,6 +907,83 @@ class MusicUiHttpTests(unittest.TestCase):
         self.assertEqual(plugin["access_token"], "ui-saved-token")
         self.assertEqual(effective["url"], "http://ma-board:8095")
         self.assertEqual(effective["token"], "ui-saved-token")
+
+    def test_ma_playlists_and_playlist_tracks_endpoints(self):
+        with urllib.request.urlopen(self.base + "/api/ma/playlists?page=0&page_size=24",
+                                    timeout=2) as response:
+            pl_payload = json.loads(response.read())
+        self.assertTrue(pl_payload["ok"])
+        self.assertEqual(pl_payload["tracks"][0]["id"], "library://playlist/9")
+        self.assertEqual(pl_payload["tracks"][0]["title"], "我喜欢")
+        uri = urllib.parse.quote("library://playlist/9", safe="")
+        with urllib.request.urlopen(
+                f"{self.base}/api/ma/playlist/tracks?uri={uri}&page=0&page_size=24",
+                timeout=2) as response:
+            tr_payload = json.loads(response.read())
+        self.assertTrue(tr_payload["ok"])
+        self.assertEqual(self.httpd.ma_catalog.last_playlist_uri, "library://playlist/9")
+        self.assertEqual(tr_payload["tracks"][0]["title"], "晴天")
+
+    def test_ma_catalog_playlists_sorting_and_continuous_queue_play(self):
+        catalog = MusicAssistantCatalog(Path(self.tempdir.name) / "private" / "ma.json")
+        commands = []
+
+        class FakeMA:
+            def command(self, name, payload=None, timeout=None):
+                commands.append((name, payload))
+                if name == "music/playlists/library_items":
+                    return [
+                        {"uri": "library://playlist/5", "item_id": "5", "provider": "library",
+                         "name": "Recently played tracks",
+                         "provider_mappings": [{"provider_domain": "builtin"}]},
+                        {"uri": "library://playlist/9", "item_id": "9", "provider": "library",
+                         "name": "我喜欢",
+                         "provider_mappings": [{"provider_domain": "qqmusic"}]},
+                    ]
+                if name == "music/playlists/playlist_tracks":
+                    return [
+                        {"uri": "qqmusic://track/1", "media_type": "track", "name": "第一首",
+                         "provider_mappings": [{"provider_domain": "qqmusic"}]},
+                        {"uri": "qqmusic://track/2", "media_type": "track", "name": "第二首",
+                         "provider_mappings": [{"provider_domain": "qqmusic"}]},
+                        {"uri": "qqmusic://track/3", "media_type": "track", "name": "第三首",
+                         "provider_mappings": [{"provider_domain": "qqmusic"}]},
+                    ]
+                return {}
+
+        class FakeClient:
+            _PLAY_MEDIA_TIMEOUT = 12.0
+
+            @staticmethod
+            def _get_config(_conn):
+                return {}
+
+            @staticmethod
+            def _select_player(_ma, _cfg):
+                return {}, {"queue_id": "q1"}
+
+            @staticmethod
+            def _run_with_ma(_cfg, _label, fn, retry_on_disconnect=True):
+                return fn(FakeMA())
+
+        with mock.patch.object(catalog, "_client", return_value=(FakeClient, object())):
+            pls = catalog.playlists()
+            self.assertEqual([p["title"] for p in pls["tracks"]], ["我喜欢", "最近播放"])
+            self.assertEqual([p["source"] for p in pls["tracks"]], ["QQ 音乐", "MA 智能"])
+
+            pl_res = catalog.play("library://playlist/9")
+            self.assertTrue(pl_res["ok"])
+            self.assertEqual(commands[-1][0], "player_queues/play_media")
+            self.assertEqual(commands[-1][1]["media"]["uri"], "library://playlist/9")
+
+            tr = catalog.playlist_tracks("library://playlist/9")
+            self.assertEqual(len(tr["tracks"]), 3)
+            q_res = catalog.play("qqmusic://track/2")
+            self.assertTrue(q_res["ok"])
+            queued_media = commands[-1][1]["media"]
+            self.assertIsInstance(queued_media, list)
+            self.assertEqual([m["uri"] for m in queued_media],
+                             ["qqmusic://track/2", "qqmusic://track/3", "qqmusic://track/1"])
 
     def test_invalid_local_voice_song_does_not_interrupt_ma_playback(self):
         self.httpd.ma_catalog.active = True
