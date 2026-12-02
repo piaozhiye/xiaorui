@@ -199,14 +199,22 @@ static lv_obj_t *stop_button;
 static lv_obj_t *answer_card;
 static lv_obj_t *navigation_items[4];
 static lv_obj_t *navigation_marks[4];
+static lv_obj_t *navigation_icons[4];
 static lv_obj_t *navigation_underlines[4];
-static lv_obj_t *navigation_home_lines[5];
-static lv_point_t navigation_home_points[5][2] = {
-    {{160, 47}, {180, 25}}, {{180, 25}, {200, 47}},
-    {{164, 43}, {164, 67}}, {{196, 43}, {196, 67}},
-    {{164, 67}, {196, 67}},
-};
+#define XR_NAV_ICON_SIZE 64
+static lv_color32_t navigation_icon_pixels[4][XR_NAV_ICON_SIZE * XR_NAV_ICON_SIZE];
 static int active_navigation = 0;
+static lv_obj_t *standby_overlay;
+static lv_obj_t *standby_clock_label;
+static lv_obj_t *standby_date_label;
+static lv_obj_t *standby_divider;
+static lv_obj_t *standby_media_label;
+static lv_obj_t *standby_hint_label;
+static lv_ft_info_t standby_clock_font;
+static bool standby_visible;
+static uint64_t last_activity_ms;
+static int standby_displayed_min = -1;
+#define XR_STANDBY_IDLE_MS (180ULL * 1000ULL)
 static lv_obj_t *greeting_label;
 static lv_obj_t *date_label;
 static lv_obj_t *exit_caption;
@@ -1056,6 +1064,68 @@ static void navigation(lv_event_t *event) {
     fprintf(stderr, "[ui] page=%s\n", settings_visible ? "settings" : "conversation");
 }
 
+static void draw_nav_icon(int index, uint32_t hex_color) {
+    if (index < 0 || index >= 4 || !navigation_icons[index])
+        return;
+    lv_obj_t *canvas = navigation_icons[index];
+    lv_color_t col = lv_color_hex(hex_color);
+    lv_canvas_fill_bg(canvas, lv_color_black(), LV_OPA_TRANSP);
+
+    lv_draw_line_dsc_t ld;
+    lv_draw_line_dsc_init(&ld);
+    ld.color = col;
+    ld.width = 4;
+    ld.round_start = 1;
+    ld.round_end = 1;
+
+    lv_draw_rect_dsc_t rd;
+    lv_draw_rect_dsc_init(&rd);
+    rd.bg_color = col;
+    rd.bg_opa = LV_OPA_COVER;
+    rd.border_width = 0;
+    rd.radius = LV_RADIUS_CIRCLE;
+
+    if (index == 0) {
+        /* 首页: 居中极简房屋图标 */
+        static const lv_point_t roof[] = {{10, 31}, {32, 11}, {54, 31}};
+        static const lv_point_t body[] = {{16, 28}, {16, 52}, {48, 52}, {48, 28}};
+        static const lv_point_t door[] = {{27, 52}, {27, 38}, {37, 38}, {37, 52}};
+        lv_canvas_draw_line(canvas, roof, 3, &ld);
+        lv_canvas_draw_line(canvas, body, 4, &ld);
+        lv_canvas_draw_line(canvas, door, 4, &ld);
+    } else if (index == 1) {
+        /* 曲库: 双音符 */
+        static const lv_point_t stem1[] = {{24, 46}, {24, 16}, {48, 12}, {48, 42}};
+        static const lv_point_t beam[] = {{24, 24}, {48, 20}};
+        lv_canvas_draw_line(canvas, stem1, 4, &ld);
+        lv_canvas_draw_line(canvas, beam, 2, &ld);
+        lv_canvas_draw_rect(canvas, 13, 41, 14, 11, &rd);
+        lv_canvas_draw_rect(canvas, 37, 37, 14, 11, &rd);
+    } else if (index == 3) {
+        /* 播放: 圆环 + 居中播放三角 */
+        lv_draw_arc_dsc_t ad;
+        lv_draw_arc_dsc_init(&ad);
+        ad.color = col;
+        ad.width = 4;
+        ad.rounded = 1;
+        lv_canvas_draw_arc(canvas, 32, 32, 23, 0, 360, &ad);
+        static const lv_point_t tri[] = {{26, 21}, {44, 32}, {26, 43}};
+        rd.radius = 0;
+        lv_canvas_draw_polygon(canvas, tri, 3, &rd);
+    } else if (index == 2) {
+        /* 设置: 三行现代调节滑块图标 */
+        static const lv_point_t r1[] = {{12, 18}, {52, 18}};
+        static const lv_point_t r2[] = {{12, 32}, {52, 32}};
+        static const lv_point_t r3[] = {{12, 46}, {52, 46}};
+        lv_canvas_draw_line(canvas, r1, 2, &ld);
+        lv_canvas_draw_line(canvas, r2, 2, &ld);
+        lv_canvas_draw_line(canvas, r3, 2, &ld);
+        lv_canvas_draw_rect(canvas, 19, 13, 10, 10, &rd);
+        lv_canvas_draw_rect(canvas, 37, 27, 10, 10, &rd);
+        lv_canvas_draw_rect(canvas, 23, 41, 10, 10, &rd);
+    }
+}
+
 static void set_active_navigation(int active) {
     active_navigation = active;
     for (int index = 0; index < 4; ++index) {
@@ -1070,18 +1140,22 @@ static void set_active_navigation(int active) {
             lv_obj_set_style_border_color(navigation_items[index],
                                           lv_color_hex(selected ? 0x69d4c2 : 0x283a4e), 0);
         } else {
-            lv_obj_set_style_radius(navigation_items[index], 0, 0);
+            lv_obj_set_style_radius(navigation_items[index], 18, 0);
             lv_obj_set_style_bg_opa(navigation_items[index], LV_OPA_TRANSP, 0);
             lv_obj_set_style_border_width(navigation_items[index], 0, 0);
         }
+        lv_obj_set_style_bg_color(navigation_items[index],
+                                  lv_color_hex(0x28445c), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(navigation_items[index],
+                                LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_style_border_color(navigation_items[index],
+                                      lv_color_hex(0x8fe3c3), LV_STATE_PRESSED);
         lv_obj_set_style_text_color(navigation_marks[index],
                                     lv_color_hex(selected ? 0xffc26c : 0x82979a), 0);
-        if (index == 0) {
-            for (int line = 0; line < 5; ++line)
-                if (navigation_home_lines[line])
-                    lv_obj_set_style_line_color(navigation_home_lines[line],
-                        lv_color_hex(selected ? 0xffc26c : 0x82979a), 0);
-        }
+        draw_nav_icon(index, selected ? 0xffc26c : 0x8aa2ad);
+        if (navigation_captions[index])
+            lv_obj_set_style_text_color(navigation_captions[index],
+                                        lv_color_hex(selected ? 0xf6f4ee : 0xa9bcc2), 0);
         if (navigation_underlines[index]) {
             if (selected)
                 lv_obj_clear_flag(navigation_underlines[index], LV_OBJ_FLAG_HIDDEN);
@@ -1185,6 +1259,8 @@ static lv_obj_t *build_music_track_row(unsigned long index) {
                                          title_font.font, accent);
         lv_obj_add_flag(music_track_marks[index], LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_color(row, lv_color_hex(0x2d435a), LV_STATE_PRESSED);
+        lv_obj_set_style_border_color(row, lv_color_hex(0x8fe3c3), LV_STATE_PRESSED);
         lv_obj_add_event_cb(row, play_library_track, LV_EVENT_CLICKED, track);
         return row;
     }
@@ -2174,6 +2250,8 @@ static void build_conversation(lv_obj_t *screen) {
                               0x202b3b, 26);
     accent_card(home_playing_card, 0xd09b69);
     lv_obj_add_flag(home_playing_card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(home_playing_card, lv_color_hex(0x2b3d52), LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(home_playing_card, lv_color_hex(0xf0b36f), LV_STATE_PRESSED);
     lv_obj_add_event_cb(home_playing_card, open_music_page, LV_EVENT_CLICKED, NULL);
     lv_obj_t *music_badge = panel(home_playing_card, 24, 36, 118, 118,
                                   0x3c3541, 24);
@@ -2839,6 +2917,104 @@ static void build_degraded_ui(lv_obj_t *screen) {
     exit_caption = lv_obj_get_child(exit, 0);
 }
 
+static void layout_standby(void) {
+    if (!standby_overlay)
+        return;
+    int W = xr_display_width();
+    int H = xr_display_height();
+    bool landscape = xr_display_is_landscape();
+    lv_obj_set_pos(standby_overlay, 0, 0);
+    lv_obj_set_size(standby_overlay, W, H);
+    int cy = landscape ? H * 36 / 100 : H * 34 / 100;
+    lv_obj_set_pos(standby_clock_label, 40, cy - 110);
+    lv_obj_set_width(standby_clock_label, W - 80);
+    lv_obj_set_pos(standby_date_label, 40, cy + 72);
+    lv_obj_set_width(standby_date_label, W - 80);
+    lv_obj_set_pos(standby_divider, (W - 140) / 2, cy + 144);
+    lv_obj_set_pos(standby_media_label, 80, cy + 186);
+    lv_obj_set_width(standby_media_label, W - 160);
+    lv_obj_set_pos(standby_hint_label, 40, H - 88);
+    lv_obj_set_width(standby_hint_label, W - 80);
+}
+
+static void refresh_standby(void) {
+    if (!standby_overlay || !standby_visible)
+        return;
+    time_t now = time(NULL);
+    struct tm local;
+    if (localtime_r(&now, &local) && local.tm_min != standby_displayed_min) {
+        standby_displayed_min = local.tm_min;
+        char clk[16];
+        snprintf(clk, sizeof(clk), "%02d:%02d", local.tm_hour, local.tm_min);
+        lv_label_set_text(standby_clock_label, clk);
+        static const char *weekdays[7] = {"日", "一", "二", "三", "四", "五", "六"};
+        char dt[48];
+        snprintf(dt, sizeof(dt), "%d月%d日  星期%s",
+                 local.tm_mon + 1, local.tm_mday, weekdays[local.tm_wday]);
+        lv_label_set_text(standby_date_label, dt);
+    }
+    const char *media = (home_playing_title &&
+                         strcmp(lv_label_get_text(home_playing_title), "还没有选择歌曲") != 0)
+        ? lv_label_get_text(home_playing_title) : NULL;
+    char media_line[XR_MUSIC_TEXT_CAP + 32];
+    if (media && *media)
+        snprintf(media_line, sizeof(media_line), "♫  %s", media);
+    else
+        snprintf(media_line, sizeof(media_line), "叫一声「小瑞小瑞」随时唤醒");
+    if (strcmp(lv_label_get_text(standby_media_label), media_line) != 0)
+        lv_label_set_text(standby_media_label, media_line);
+}
+
+static void show_standby(void) {
+    if (!standby_overlay || standby_visible)
+        return;
+    standby_visible = true;
+    standby_displayed_min = -1;
+    layout_standby();
+    refresh_standby();
+    lv_obj_clear_flag(standby_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(standby_overlay);
+}
+
+static void hide_standby(lv_event_t *event) {
+    (void)event;
+    last_activity_ms = monotonic_ms();
+    if (!standby_overlay || !standby_visible)
+        return;
+    standby_visible = false;
+    lv_obj_add_flag(standby_overlay, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void clock_clicked(lv_event_t *event) {
+    (void)event;
+    show_standby();
+}
+
+static void build_standby_overlay(lv_obj_t *screen) {
+    standby_overlay = panel(screen, 0, 0, xr_display_width(), xr_display_height(),
+                            0x070c14, 0);
+    lv_obj_set_style_bg_grad_color(standby_overlay, lv_color_hex(0x0f1928), 0);
+    lv_obj_set_style_bg_grad_dir(standby_overlay, LV_GRAD_DIR_VER, 0);
+    lv_obj_add_flag(standby_overlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(standby_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(standby_overlay, hide_standby, LV_EVENT_CLICKED, NULL);
+
+    const lv_font_t *hero_font = standby_clock_font.font ? standby_clock_font.font : large_font.font;
+    standby_clock_label = label(standby_overlay, "--:--", 40, 260, 1000, hero_font, 0xf4f2eb);
+    lv_obj_set_style_text_align(standby_clock_label, LV_TEXT_ALIGN_CENTER, 0);
+    standby_date_label = label(standby_overlay, "", 40, 440, 1000, title_font.font, 0x8fe3c3);
+    lv_obj_set_style_text_align(standby_date_label, LV_TEXT_ALIGN_CENTER, 0);
+    standby_divider = panel(standby_overlay, 470, 510, 140, 4, 0x3b6e78, LV_RADIUS_CIRCLE);
+    standby_media_label = label(standby_overlay, "叫一声「小瑞小瑞」随时唤醒", 80, 550, 920,
+                                title_font.font, 0xc7d5dd);
+    lv_obj_set_style_text_align(standby_media_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(standby_media_label, LV_LABEL_LONG_DOT);
+    standby_hint_label = label(standby_overlay, "轻点屏幕返回主界面", 40, 980, 1000,
+                               tag_font, 0x5c7280);
+    lv_obj_set_style_text_align(standby_hint_label, LV_TEXT_ALIGN_CENTER, 0);
+    layout_standby();
+}
+
 static void build_ui(void) {
     lv_obj_t *screen = lv_scr_act();
     lv_obj_set_style_bg_color(screen, lv_color_hex(0x0b111a), 0);
@@ -2850,6 +3026,8 @@ static void build_ui(void) {
     app_header = panel(screen, 0, 0, 1080, 185, 0x0b111a, 0);
     header_brand_label = label(app_header, "X I A O R U I", 74, 57, 500, &lv_font_montserrat_28, 0x8fe3c3);
     clock_label = label(app_header, "--:--", 814, 49, 200, &lv_font_montserrat_32, 0xf2f0e8);
+    lv_obj_add_flag(clock_label, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(clock_label, clock_clicked, LV_EVENT_CLICKED, NULL);
     date_label = label(app_header, "", 740, 95, 274, tag_font, 0x6a9499);
     lv_obj_set_style_text_align(date_label, LV_TEXT_ALIGN_RIGHT, 0);
     header_subtitle_label = label(app_header, "小瑞 · 你的端侧语音伙伴", 74, 109, 900, body_font.font, 0x7f9ea0);
@@ -2877,20 +3055,15 @@ static void build_ui(void) {
                                0x82979a);
         navigation_marks[index] = mark;
         lv_obj_set_style_text_align(mark, LV_TEXT_ALIGN_CENTER, 0);
-        if (index == 0) {
-            for (int line = 0; line < 5; ++line) {
-                navigation_home_lines[line] = lv_line_create(item);
-                lv_obj_remove_style_all(navigation_home_lines[line]);
-                lv_obj_set_pos(navigation_home_lines[line], 0, 0);
-                lv_obj_set_size(navigation_home_lines[line], 360, 142);
-                lv_line_set_points(navigation_home_lines[line],
-                                   navigation_home_points[line], 2);
-                lv_obj_set_style_line_width(navigation_home_lines[line], 4, 0);
-                lv_obj_set_style_line_rounded(navigation_home_lines[line], true, 0);
-                lv_obj_set_style_line_color(navigation_home_lines[line],
-                                            lv_color_hex(0x82979a), 0);
-            }
-        }
+        lv_obj_add_flag(mark, LV_OBJ_FLAG_HIDDEN);
+        navigation_icons[index] = lv_canvas_create(item);
+        lv_obj_remove_style_all(navigation_icons[index]);
+        lv_obj_set_size(navigation_icons[index], XR_NAV_ICON_SIZE, XR_NAV_ICON_SIZE);
+        lv_obj_clear_flag(navigation_icons[index], LV_OBJ_FLAG_CLICKABLE);
+        lv_canvas_set_buffer(navigation_icons[index], navigation_icon_pixels[index],
+                             XR_NAV_ICON_SIZE, XR_NAV_ICON_SIZE,
+                             LV_IMG_CF_TRUE_COLOR_ALPHA);
+        draw_nav_icon(index, 0x8aa2ad);
         lv_obj_t *caption = label(item, titles[index], 0, 76, 360, body_font.font,
                                   0xd9e9e7);
         navigation_captions[index] = caption;
@@ -2903,6 +3076,7 @@ static void build_ui(void) {
         lv_obj_add_event_cb(item, handler,
                             LV_EVENT_CLICKED, index == 2 ? (void *)1 : NULL);
     }
+    build_standby_overlay(screen);
     apply_layout();
     set_active_navigation(0);
 }
@@ -2939,18 +3113,12 @@ static void apply_layout(void) {
             lv_obj_clear_flag(navigation_items[i], LV_OBJ_FLAG_HIDDEN);
             lv_obj_set_pos(navigation_items[i], slot * 270, 0);
             lv_obj_set_size(navigation_items[i], 270, 142);
-            lv_obj_set_pos(navigation_marks[i], 0, 10);
-            lv_obj_set_width(navigation_marks[i], 270);
-            lv_obj_set_style_text_font(navigation_marks[i], title_font.font, 0);
-            lv_obj_set_pos(navigation_captions[i], 0, 76);
+            lv_obj_set_pos(navigation_icons[i], (270 - XR_NAV_ICON_SIZE) / 2, 10);
+            lv_obj_set_pos(navigation_captions[i], 0, 78);
             lv_obj_set_width(navigation_captions[i], 270);
             lv_obj_set_style_text_font(navigation_captions[i], body_font.font, 0);
             lv_obj_set_pos(navigation_underlines[i], 95, 132);
             lv_obj_set_size(navigation_underlines[i], 80, 6);
-        }
-        for (int line = 0; line < 5; ++line) {
-            lv_obj_set_pos(navigation_home_lines[line], -(360 - 270) / 2, 0);
-            lv_obj_set_size(navigation_home_lines[line], 360, 142);
         }
 
         /* Conversation page (portrait) */
@@ -3150,19 +3318,12 @@ static void apply_layout(void) {
             lv_obj_clear_flag(navigation_items[i], LV_OBJ_FLAG_HIDDEN);
             lv_obj_set_pos(navigation_items[i], 18, nav_start_y + slot * (nav_item_h + nav_gap));
             lv_obj_set_size(navigation_items[i], nav_item_w, nav_item_h);
-            lv_obj_set_pos(navigation_marks[i], 0, 28);
-            lv_obj_set_width(navigation_marks[i], nav_item_w);
-            lv_obj_set_style_text_font(navigation_marks[i], large_font.font, 0);
-            lv_obj_set_pos(navigation_captions[i], 0, 114);
+            lv_obj_set_pos(navigation_icons[i], (nav_item_w - XR_NAV_ICON_SIZE) / 2, 34);
+            lv_obj_set_pos(navigation_captions[i], 0, 118);
             lv_obj_set_width(navigation_captions[i], nav_item_w);
             lv_obj_set_style_text_font(navigation_captions[i], title_font.font, 0);
             lv_obj_set_pos(navigation_underlines[i], (nav_item_w - 108) / 2, nav_item_h - 18);
             lv_obj_set_size(navigation_underlines[i], 108, 6);
-        }
-        /* Re-center home icon lines from 360px portrait item to 204px rail card */
-        for (int line = 0; line < 5; ++line) {
-            lv_obj_set_pos(navigation_home_lines[line], -(360 - nav_item_w) / 2, 26);
-            lv_obj_set_size(navigation_home_lines[line], 360, nav_item_h);
         }
 
         /* Conversation page (landscape dual-column, balanced bottom alignment) */
@@ -3382,6 +3543,7 @@ static void apply_layout(void) {
     if (pairing_qr_canvas)
         pairing_set_layout(!lv_obj_has_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN));
     update_settings_diagnostics_layout();
+    layout_standby();
 }
 
 static void on_display_resized(int width, int height) {
@@ -3598,6 +3760,16 @@ static void refresh(lv_timer_t *timer) {
     if (conversation_page &&
         !lv_obj_has_flag(conversation_page, LV_OBJ_FLAG_HIDDEN))
         update_home_soundscape(wave_level, wave_level > 0 ? now_ms : 0);
+    if (standby_visible) {
+        if (!demo && state != XR_UI_READY)
+            hide_standby(NULL);
+        else
+            refresh_standby();
+    } else if (!demo && connected && state == XR_UI_READY &&
+               lv_disp_get_inactive_time(NULL) >= XR_STANDBY_IDLE_MS &&
+               now_ms - last_activity_ms >= XR_STANDBY_IDLE_MS) {
+        show_standby();
+    }
     if (service_label) {
         const char *service = connected ? "已连接 · 可以随时唤醒" : "未连接 · 正在重试";
         if (strcmp(lv_label_get_text(service_label), service))
@@ -3690,6 +3862,7 @@ int main(int argc, char **argv) {
     }
     font_path_used = font_path;
     started_ms = monotonic_ms();
+    last_activity_ms = started_ms;
     xr_display_set_resize_cb(on_display_resized);
     if (xr_display_open(snapshot != NULL) != 0)
     {
@@ -3708,6 +3881,7 @@ int main(int argc, char **argv) {
     {
         /* 小字号只用于卡片标签, 加载失败就退回正文, 不因此退出 */
         tag_font = load_font(&small_font, font_path, 22) == 0 ? small_font.font : body_font.font;
+        (void)load_font(&standby_clock_font, font_path, 148);
         caption_font = title_font.font;
     }
     else

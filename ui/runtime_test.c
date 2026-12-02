@@ -1049,8 +1049,9 @@ static void test_native_music_page(void) {
     assert(lv_obj_get_width(music_toggle_button) ==
            lv_obj_get_height(music_toggle_button));
     assert(music_art_large[(310 * 956) + 478].ch.alpha == 255);
-    for (int line = 0; line < 5; ++line)
-        assert(navigation_home_lines[line] != NULL);
+    for (int index = 0; index < 4; ++index)
+        assert(navigation_icons[index] != NULL);
+    assert(standby_overlay && standby_clock_label);
     assert(music_volume_label &&
            !strcmp(lv_label_get_text(music_volume_label), "音量"));
     assert(music_tempo_pill && music_tempo_label);
