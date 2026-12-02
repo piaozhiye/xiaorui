@@ -1,5 +1,6 @@
 """Narrow native-screen adapter for the board's configured Music Assistant."""
 import ctypes
+import hashlib
 import os
 import json
 import shlex
@@ -19,8 +20,11 @@ class MusicAssistantCatalog:
         self._lock = threading.RLock()
         self._cover_url = ""
         self._cover_inflight = False
+        self._thumbs_inflight = False
         self.cover_output_path = Path(os.environ.get(
             "XR_UI_DYNAMIC_COVER_FILE", "/tmp/xiaorui-ma-cover.bmp"))
+        self.thumbs_dir = Path(os.environ.get(
+            "XR_UI_DYNAMIC_THUMBS_DIR", "/tmp/xiaorui-ma-thumbs"))
         self.credentials_path = Path(credentials_path or os.environ.get(
             "XR_MA_CREDENTIALS_FILE",
             "/data/xiaorui/snapcast/music-state/private/ma-credentials.json"))
@@ -209,6 +213,7 @@ class MusicAssistantCatalog:
         media_items = media_items[:limit]
         tracks = []
         media_cache = {}
+        thumb_jobs = []
         for item in media_items:
             uri = item.get("uri")
             if not isinstance(uri, str) or not uri:
@@ -224,11 +229,22 @@ class MusicAssistantCatalog:
                 duration = int(float(item.get("duration") or 0))
             except (TypeError, ValueError, OverflowError):
                 duration = 0
+            thumb_url = self._first_image_url(item)
+            thumb_path = ""
+            if thumb_url:
+                digest = hashlib.md5(thumb_url.encode("utf-8")).hexdigest()[:12]
+                target = self.thumbs_dir / f"{digest}.bmp"
+                thumb_path = str(target)
+                if not target.is_file():
+                    thumb_jobs.append((thumb_url, target))
             tracks.append({"id": uri, "title": title, "artist": artist,
                            "album": str(album or ""), "duration_seconds": duration,
                            "format": "MA 曲库", "source": self._source_label(uri, item),
+                           "thumb_path": thumb_path,
                            "size_bytes": 0})
             media_cache[uri] = item
+        if thumb_jobs:
+            self._schedule_thumbs_update(thumb_jobs)
         # Bound the cache to the visible catalog window; requests cannot use an
         # arbitrary media URI to ask MA to fetch content.
         with self._lock:
@@ -268,6 +284,81 @@ class MusicAssistantCatalog:
     def control(self, action, volume=None):
         client, conn = self._client()
         return client.control(conn, action, volume=volume)
+
+    @staticmethod
+    def _first_image_url(item):
+        if not isinstance(item, dict):
+            return ""
+        imgs = (item.get("metadata") or {}).get("images") or ()
+        for img in imgs:
+            if isinstance(img, dict):
+                path = img.get("path")
+                if isinstance(path, str) and len(path) <= 1024 and path.startswith(("http://", "https://")):
+                    return path
+        return ""
+
+    @staticmethod
+    def _render_square_bmp_bytes(bgr, size=72):
+        import numpy as np
+        ys = np.linspace(0, bgr.shape[0] - 1, size).astype(np.int32)
+        xs = np.linspace(0, bgr.shape[1] - 1, size).astype(np.int32)
+        sq = bgr[ys][:, xs]
+        pixels = np.ascontiguousarray(sq[::-1]).tobytes()
+        file_size = 54 + len(pixels)
+        header = struct.pack(
+            "<2sIHHI", b"BM", file_size, 0, 0, 54
+        ) + struct.pack(
+            "<IiiHHIIiiII", 40, size, size, 1, 24, 0, len(pixels),
+            2835, 2835, 0, 0,
+        )
+        return header + pixels
+
+    def _schedule_thumbs_update(self, jobs):
+        with self._lock:
+            if self._thumbs_inflight:
+                return
+            self._thumbs_inflight = True
+        worker = threading.Thread(
+            target=self._fetch_and_render_thumbs, args=(list(jobs),), daemon=True)
+        worker.start()
+
+    def _fetch_and_render_thumbs(self, jobs):
+        try:
+            self.thumbs_dir.mkdir(parents=True, exist_ok=True)
+            for image_url, target in jobs:
+                if target.is_file():
+                    continue
+                bmp_tmp = None
+                try:
+                    req = urllib.request.Request(
+                        image_url, headers={"User-Agent": "XiaoruiMusic/1.0"})
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        data = resp.read(4 * 1024 * 1024 + 1)
+                    if not data or len(data) > 4 * 1024 * 1024:
+                        continue
+                    bgr = self._decode_jpeg_bgr(data)
+                    if bgr is None:
+                        continue
+                    bmp_bytes = self._render_square_bmp_bytes(bgr, 72)
+                    fd_bmp, bmp_tmp = tempfile.mkstemp(
+                        prefix=".thumb.", suffix=".bmp", dir=self.thumbs_dir)
+                    with os.fdopen(fd_bmp, "wb") as stream:
+                        stream.write(bmp_bytes)
+                        stream.flush()
+                    os.chmod(bmp_tmp, 0o644)
+                    os.replace(bmp_tmp, target)
+                    bmp_tmp = None
+                except Exception:
+                    pass
+                finally:
+                    if bmp_tmp:
+                        try:
+                            os.unlink(bmp_tmp)
+                        except OSError:
+                            pass
+        finally:
+            with self._lock:
+                self._thumbs_inflight = False
 
     def _schedule_cover_update(self, image_url):
         if not isinstance(image_url, str) or not image_url.startswith(("http://", "https://")):

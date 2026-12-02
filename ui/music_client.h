@@ -13,6 +13,7 @@ typedef struct {
     char folder[XR_MUSIC_TEXT_CAP];
     char format[16];
     char source[64];
+    char thumb_path[128];
     int duration_seconds;
     unsigned long long size_bytes;
 } xr_music_track_t;
