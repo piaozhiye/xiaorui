@@ -112,20 +112,26 @@ def _websocket_url(url):
     return urlunsplit((scheme, parsed.netloc, path, "", ""))
 
 
+_DEFAULT_COMMAND_TIMEOUT = 4.0
+_PLAY_MEDIA_TIMEOUT = 12.0
+_SEARCH_TIMEOUT = 8.0
+
+
 class _MAConnection:
-    def __init__(self, ws, timeout=4.0):
+    def __init__(self, ws, timeout=_DEFAULT_COMMAND_TIMEOUT):
         self.ws = ws
         self.timeout = timeout
         self.next_id = 1
 
-    def command(self, name, args=None):
+    def command(self, name, args=None, *, timeout=None):
         message_id = str(self.next_id)
         self.next_id += 1
         message = {"message_id": message_id, "command": name}
         if args is not None:
             message["args"] = args
         self.ws.send(json.dumps(message, ensure_ascii=False))
-        deadline = time.monotonic() + self.timeout
+        command_timeout = self.timeout if timeout is None else timeout
+        deadline = time.monotonic() + command_timeout
         while True:
             try:
                 remaining = deadline - time.monotonic()
@@ -326,7 +332,7 @@ def browse(conn, *, query="", offset=0, limit=24):
                     "limit": min(100, offset + limit)}
             if provider_ids:
                 args["providers"] = provider_ids
-            result = ma.command("music/search", args)
+            result = ma.command("music/search", args, timeout=_SEARCH_TIMEOUT)
             items = _as_items(result.get("tracks") if isinstance(result, dict)
                               else result)
             tracks = [item for item in items if isinstance(item, dict)
@@ -356,7 +362,7 @@ def play_media(conn, media):
             ma.command("player_queues/play_media", {
                 "queue_id": queue["queue_id"], "media": media,
                 "option": "replace", "start_from_beginning": True,
-            })
+            }, timeout=_PLAY_MEDIA_TIMEOUT)
         title = str(media.get("name") or media.get("title") or "所选歌曲")
         return {"ok": True, "response": f"正在播放{title}"}
     except MusicAssistantError as exc:
@@ -487,12 +493,12 @@ def control(conn, action, *, query=None, volume=None):
                     }
                     if provider_ids:
                         search_args["providers"] = provider_ids
-                    results = ma.command("music/search", search_args)
+                    results = ma.command("music/search", search_args, timeout=_SEARCH_TIMEOUT)
                     track = _choose_track(results, song)
                 ma.command("player_queues/play_media", {
                     "queue_id": queue_id, "media": track, "option": "replace",
                     "start_from_beginning": True,
-                })
+                }, timeout=_PLAY_MEDIA_TIMEOUT)
                 title = str(track.get("name", track.get("title", song)))
                 return {"ok": True, "response": f"正在播放{title}"}
             if action == "status":
