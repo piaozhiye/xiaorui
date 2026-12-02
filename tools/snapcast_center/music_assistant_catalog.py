@@ -226,7 +226,7 @@ class MusicAssistantCatalog:
                 duration = 0
             tracks.append({"id": uri, "title": title, "artist": artist,
                            "album": str(album or ""), "duration_seconds": duration,
-                           "format": "MA 曲库", "source": self._source_label(uri),
+                           "format": "MA 曲库", "source": self._source_label(uri, item),
                            "size_bytes": 0})
             media_cache[uri] = item
         # Bound the cache to the visible catalog window; requests cannot use an
@@ -237,13 +237,23 @@ class MusicAssistantCatalog:
                 "has_more": has_more}
 
     @staticmethod
-    def _source_label(uri):
-        value = uri.casefold()
-        if "qqmusic" in value:
+    def _source_label(uri, item=None):
+        candidates = []
+        if isinstance(item, dict):
+            for pm in item.get("provider_mappings") or ():
+                if isinstance(pm, dict):
+                    candidates.append(str(pm.get("provider_domain") or ""))
+                    candidates.append(str(pm.get("provider_instance") or ""))
+            for img in (item.get("metadata") or {}).get("images") or ():
+                if isinstance(img, dict):
+                    candidates.append(str(img.get("provider") or ""))
+        candidates.append(str(uri or ""))
+        joined = " ".join(candidates).casefold()
+        if "qqmusic" in joined:
             return "QQ 音乐"
-        if "netease" in value or "cloudmusic" in value:
+        if "netease" in joined or "cloudmusic" in joined:
             return "网易云音乐"
-        if "filesystem" in value or "library://" in value or value.startswith("file:"):
+        if "filesystem" in joined or str(uri or "").casefold().startswith("file:"):
             return "本地音乐"
         return "Music Assistant"
 

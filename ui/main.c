@@ -83,6 +83,13 @@ static lv_obj_t *music_library_heading_label;
 static lv_obj_t *music_library_now_card;
 static lv_obj_t *music_library_now_sub;
 static lv_obj_t *music_library_open_btn;
+static lv_obj_t *music_lib_prev_btn;
+static lv_obj_t *music_lib_toggle_btn;
+static lv_obj_t *music_lib_next_btn;
+static lv_obj_t *music_library_refresh_btn;
+static lv_obj_t *music_library_filter_pills[4];
+static int music_library_source_filter = 0; /* 0=全部 1=本地 2=QQ 3=网易云 */
+static bool music_library_user_selected = false;
 static lv_obj_t *music_library_list;
 static lv_obj_t *music_library_hint;
 static lv_obj_t *music_library_local_tab;
@@ -505,6 +512,11 @@ static void set_music_play_icon(bool playing) {
     draw_transport_shape(music_play_icon, lv_color_hex(0x292b34),
                          playing ? NULL : play_triangle,
                          playing ? 16 : -1, playing ? 40 : -1);
+    if (music_lib_toggle_btn) {
+        lv_obj_t *cap = lv_obj_get_child(music_lib_toggle_btn, 0);
+        if (cap)
+            lv_label_set_text(cap, playing ? "暂停" : "播放");
+    }
 }
 
 static void update_music_transport_icons(void) {
@@ -1268,6 +1280,8 @@ static void show_music_player(lv_event_t *event) {
 
 static void play_library_track(lv_event_t *event);
 
+static int ma_track_source_bucket(const xr_music_track_t *track);
+
 static lv_obj_t *build_music_track_row(unsigned long index) {
     static const uint32_t row_accents[] = {
         0xf0b36f, 0x65c9c2, 0xb59ce8
@@ -1321,8 +1335,14 @@ static lv_obj_t *build_music_track_row(unsigned long index) {
     lv_obj_set_width(metadata, 680);
 
     if (music_library_ma) {
-        lv_obj_t *file_info = label(row, "Music Assistant · 在线曲目", 118, 94, 680,
-                                    small_font.font, 0x8fa0aa);
+        int bucket = ma_track_source_bucket(track);
+        const char *src_text = bucket == 2 ? "QQ 音乐 · Music Assistant"
+                             : (bucket == 3 ? "网易云音乐 · Music Assistant"
+                                            : "本地音乐 · Music Assistant");
+        uint32_t src_color = bucket == 2 ? 0x4cd995
+                           : (bucket == 3 ? 0xf07b82 : 0x69d4c2);
+        lv_obj_t *file_info = label(row, src_text, 118, 94, 680,
+                                    small_font.font, src_color);
         lv_label_set_long_mode(file_info, LV_LABEL_LONG_DOT);
         lv_obj_set_width(file_info, 680);
         music_track_rows[index] = row;
@@ -1424,18 +1444,95 @@ static void update_music_library_tabs(void) {
 
 static void open_music_library(lv_event_t *event);
 
+static int ma_track_source_bucket(const xr_music_track_t *track) {
+    if (!track) return 1;
+    if (strstr(track->source, "QQ") || strstr(track->id, "qqmusic") ||
+        strstr(track->id, "QQMUSIC"))
+        return 2;
+    if (strstr(track->source, "网易") || strstr(track->id, "netease") ||
+        strstr(track->id, "cloudmusic"))
+        return 3;
+    if (strstr(track->source, "本地") || strstr(track->id, "filesystem") ||
+        strncmp(track->id, "file:", 5) == 0)
+        return 1;
+    return 0;
+}
+
+static bool music_track_matches_filter(const xr_music_track_t *track) {
+    if (!music_library_ma || music_library_source_filter == 0)
+        return true;
+    return ma_track_source_bucket(track) == music_library_source_filter;
+}
+
+static void update_music_filter_pills(void) {
+    bool show = music_library_ma && xr_display_is_landscape();
+    for (int i = 0; i < 4; ++i) {
+        if (!music_library_filter_pills[i]) continue;
+        if (!show) {
+            lv_obj_add_flag(music_library_filter_pills[i], LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        lv_obj_clear_flag(music_library_filter_pills[i], LV_OBJ_FLAG_HIDDEN);
+        bool active = (i == music_library_source_filter);
+        lv_obj_set_style_bg_color(music_library_filter_pills[i],
+                                  lv_color_hex(active ? 0x264b5a : 0x182536), 0);
+        lv_obj_set_style_border_color(music_library_filter_pills[i],
+                                      lv_color_hex(active ? 0x69d4c2 : 0x2c4054), 0);
+        lv_obj_t *cap = lv_obj_get_child(music_library_filter_pills[i], 0);
+        if (cap)
+            lv_obj_set_style_text_color(cap, lv_color_hex(active ? 0xf2f0e8 : 0x9db4bd), 0);
+    }
+}
+
+static void rebuild_filtered_music_rows(void);
+
+static void select_music_source_filter(lv_event_t *event) {
+    int filter = (int)(intptr_t)lv_event_get_user_data(event);
+    if (filter < 0 || filter > 3) filter = 0;
+    music_library_source_filter = filter;
+    update_music_filter_pills();
+    rebuild_filtered_music_rows();
+}
+
 static void select_local_music_library(lv_event_t *event) {
     (void)event;
+    music_library_user_selected = true;
     music_library_ma = false;
+    music_library_source_filter = 0;
     update_music_library_tabs();
+    update_music_filter_pills();
     open_music_library(NULL);
 }
 
 static void select_ma_music_library(lv_event_t *event) {
     (void)event;
+    music_library_user_selected = true;
     music_library_ma = true;
     update_music_library_tabs();
+    update_music_filter_pills();
     open_music_library(NULL);
+}
+
+static void rebuild_filtered_music_rows(void) {
+    if (!music_library_list) return;
+    clear_music_track_widgets();
+    lv_obj_clean(music_library_list);
+    unsigned long shown = 0;
+    for (unsigned long i = 0; i < music_track_count; ++i) {
+        if (!music_track_matches_filter(&music_tracks[i]))
+            continue;
+        lv_obj_t *row = build_music_track_row(i);
+        if (row)
+            lv_obj_set_y(row, (lv_coord_t)(shown * 138));
+        shown++;
+    }
+    if (shown == 0 && music_track_count > 0) {
+        lv_label_set_text(music_empty_title, "当前筛选来源暂无歌曲");
+        lv_label_set_text(music_empty_detail, "切换上方筛选胶囊查看其他音乐源，或点击「全部」。");
+        lv_obj_clear_flag(music_empty_card, LV_OBJ_FLAG_HIDDEN);
+    } else if (shown > 0) {
+        lv_obj_add_flag(music_empty_card, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 static void open_music_library(lv_event_t *event) {
@@ -1451,13 +1548,32 @@ static void open_music_library(lv_event_t *event) {
     lv_obj_add_flag(music_page, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(connection_label, LV_OBJ_FLAG_HIDDEN);
     last_music_poll_ms = monotonic_ms();
+    if (!music_library_user_selected) {
+        pthread_mutex_lock(&music_ma_cache_mutex);
+        bool ma_ready = music_ma_status_cache_ready;
+        pthread_mutex_unlock(&music_ma_cache_mutex);
+        if (ma_ready)
+            music_library_ma = true;
+    }
     unsigned long count = 0;
     char ma_library_error[XR_MUSIC_TEXT_CAP] = {0};
     update_music_library_tabs();
+    update_music_filter_pills();
     int library_result = music_library_ma
         ? xr_music_client_ma_library(music_tracks, XR_MUSIC_LIBRARY_CAP, &count,
                                      ma_library_error, sizeof(ma_library_error))
         : xr_music_client_library(music_tracks, XR_MUSIC_LIBRARY_CAP, &count);
+    if (library_result == 0 && count == 0 && !music_library_ma && !music_library_user_selected) {
+        unsigned long ma_count = 0;
+        char fallback_err[XR_MUSIC_TEXT_CAP] = {0};
+        if (xr_music_client_ma_library(music_tracks, XR_MUSIC_LIBRARY_CAP, &ma_count,
+                                       fallback_err, sizeof(fallback_err)) == 0 && ma_count > 0) {
+            music_library_ma = true;
+            count = ma_count;
+            update_music_library_tabs();
+            update_music_filter_pills();
+        }
+    }
     if (library_result == 0) {
         music_track_count = count;
         set_music_library_connection(true);
@@ -1486,8 +1602,7 @@ static void open_music_library(lv_event_t *event) {
                          "%lu 首歌曲 · 点击播放，后续曲目自动排队", count);
             lv_label_set_text(music_library_hint, summary);
             lv_obj_add_flag(music_empty_card, LV_OBJ_FLAG_HIDDEN);
-            for (unsigned long i = 0; i < count; ++i)
-                (void)build_music_track_row(i);
+            rebuild_filtered_music_rows();
         }
     } else {
         music_track_count = 0;
@@ -2871,6 +2986,11 @@ static void build_music_library_page(lv_obj_t *screen) {
     music_library_now_sub = label(now, "Snapcast · 多房间同步播放", 282, 136, 700,
           body_font.font, 0x9db4bd);
     music_library_open_btn = button(now, "打开播放页", 280, 184, 300, show_music_player, NULL);
+    music_lib_prev_btn = button(now, "‹", 604, 184, 108, music_previous, NULL);
+    music_lib_toggle_btn = button(now, "播放", 726, 184, 140, music_toggle, NULL);
+    music_lib_next_btn = button(now, "›", 880, 184, 108, music_next, NULL);
+    lv_obj_set_style_bg_color(music_lib_toggle_btn, lv_color_hex(0x254d58), 0);
+    lv_obj_set_style_border_color(music_lib_toggle_btn, lv_color_hex(0x69d4c2), 0);
 
     music_library_local_tab = button(music_library_page, "本地音乐", 54, 444, 444,
                                      select_local_music_library, NULL);
@@ -2886,8 +3006,27 @@ static void build_music_library_page(lv_obj_t *screen) {
         lv_obj_set_style_shadow_opa(tab, LV_OPA_20, 0);
     }
     update_music_library_tabs();
-    music_library_hint = label(music_library_page, "设备中的音乐 · 点击即可播放", 58, 518, 880,
+    music_library_hint = label(music_library_page, "设备中的音乐 · 点击即可播放", 58, 518, 720,
                                body_font.font, 0x91a7b0);
+    music_library_refresh_btn = button(music_library_page, "刷新曲库", 810, 510, 210,
+                                       open_music_library, NULL);
+    lv_obj_set_height(music_library_refresh_btn, 56);
+    lv_obj_set_style_radius(music_library_refresh_btn, 22, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(music_library_refresh_btn, 0), body_font.font, 0);
+
+    static const char *filter_labels[4] = {"全部", "本地", "QQ 音乐", "网易云"};
+    for (int i = 0; i < 4; ++i) {
+        music_library_filter_pills[i] = button(music_library_page, filter_labels[i],
+                                               0, 0, 180, select_music_source_filter,
+                                               (void *)(intptr_t)i);
+        lv_obj_set_height(music_library_filter_pills[i], 76);
+        lv_obj_set_style_radius(music_library_filter_pills[i], 30, 0);
+        lv_obj_set_ext_click_area(music_library_filter_pills[i], 12);
+        lv_obj_set_style_text_font(lv_obj_get_child(music_library_filter_pills[i], 0),
+                                   title_font.font, 0);
+        lv_obj_add_flag(music_library_filter_pills[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    update_music_filter_pills();
     music_library_list = lv_obj_create(music_library_page);
     lv_obj_remove_style_all(music_library_list);
     lv_obj_set_pos(music_library_list, 54, 586);
@@ -3249,17 +3388,26 @@ static void apply_layout(void) {
         lv_obj_set_pos(music_library_now_sub, 282, 136);
         lv_obj_set_width(music_library_now_sub, 700);
         lv_obj_set_pos(music_library_open_btn, 280, 184);
-        lv_obj_set_width(music_library_open_btn, 300);
+        lv_obj_set_size(music_library_open_btn, 300, 94);
+        lv_obj_set_pos(music_lib_prev_btn, 604, 184);
+        lv_obj_set_size(music_lib_prev_btn, 108, 94);
+        lv_obj_set_pos(music_lib_toggle_btn, 726, 184);
+        lv_obj_set_size(music_lib_toggle_btn, 140, 94);
+        lv_obj_set_pos(music_lib_next_btn, 880, 184);
+        lv_obj_set_size(music_lib_next_btn, 108, 94);
         lv_obj_set_pos(music_library_local_tab, 54, 444);
         lv_obj_set_width(music_library_local_tab, 444);
         lv_obj_set_pos(music_library_ma_tab, 520, 444);
         lv_obj_set_width(music_library_ma_tab, 444);
         lv_obj_set_pos(music_library_hint, 58, 518);
-        lv_obj_set_width(music_library_hint, 880);
+        lv_obj_set_width(music_library_hint, 720);
+        lv_obj_set_pos(music_library_refresh_btn, 810, 510);
+        lv_obj_set_size(music_library_refresh_btn, 210, 56);
         lv_obj_set_pos(music_library_list, 54, 586);
         lv_obj_set_size(music_library_list, 972, 820);
         lv_obj_set_pos(music_empty_card, 54, 586);
         lv_obj_set_size(music_empty_card, 972, 500);
+        update_music_filter_pills();
 
         /* Music player page (portrait) */
         lv_obj_set_pos(music_page, 0, 0);
@@ -3470,25 +3618,42 @@ static void apply_layout(void) {
         lv_obj_set_pos(music_library_status_dot, 36, 108);
         lv_obj_set_pos(music_library_status_label, 64, 90);
         lv_obj_set_pos(music_library_now_card, 32, 146);
-        lv_obj_set_size(music_library_now_card, lib_left_w, 386);
+        lv_obj_set_size(music_library_now_card, lib_left_w, 404);
         lv_obj_set_pos(music_home_state_label, 266, 26);
         lv_obj_set_pos(music_now_label, 266, 72);
         lv_obj_set_width(music_now_label, lib_left_w - 294);
         lv_obj_set_pos(music_library_now_sub, 266, 148);
         lv_obj_set_width(music_library_now_sub, lib_left_w - 294);
-        lv_obj_set_pos(music_library_open_btn, 28, 286);
-        lv_obj_set_width(music_library_open_btn, lib_left_w - 56);
+        lv_obj_set_pos(music_library_open_btn, 24, 290);
+        lv_obj_set_size(music_library_open_btn, 212, 82);
+        lv_obj_set_pos(music_lib_prev_btn, 250, 290);
+        lv_obj_set_size(music_lib_prev_btn, 92, 82);
+        lv_obj_set_pos(music_lib_toggle_btn, 354, 290);
+        lv_obj_set_size(music_lib_toggle_btn, 108, 82);
+        lv_obj_set_pos(music_lib_next_btn, 474, 290);
+        lv_obj_set_size(music_lib_next_btn, 92, 82);
 
-        lv_obj_set_pos(music_library_local_tab, 32, 558);
+        lv_obj_set_pos(music_library_local_tab, 32, 574);
         lv_obj_set_width(music_library_local_tab, lib_left_w);
-        lv_obj_set_pos(music_library_ma_tab, 32, 638);
+        lv_obj_set_pos(music_library_ma_tab, 32, 650);
         lv_obj_set_width(music_library_ma_tab, lib_left_w);
-        lv_obj_set_pos(music_library_hint, 36, 724);
+        lv_obj_set_pos(music_library_hint, 36, 730);
         lv_obj_set_width(music_library_hint, lib_left_w - 8);
+        lv_obj_set_pos(music_library_refresh_btn, 32, 856);
+        lv_obj_set_size(music_library_refresh_btn, lib_left_w, 72);
 
-        lv_obj_set_pos(music_library_list, lib_right_x, 28);
-        lv_obj_set_size(music_library_list, lib_right_w, work_h - 56);
-        lv_obj_set_pos(music_empty_card, lib_right_x, 28);
+        int pill_gap = 16;
+        int pill_w = (lib_right_w - pill_gap * 3) / 4;
+        for (int i = 0; i < 4; ++i) {
+            lv_obj_set_pos(music_library_filter_pills[i],
+                           lib_right_x + i * (pill_w + pill_gap), 22);
+            lv_obj_set_size(music_library_filter_pills[i], pill_w, 76);
+        }
+        update_music_filter_pills();
+
+        lv_obj_set_pos(music_library_list, lib_right_x, 114);
+        lv_obj_set_size(music_library_list, lib_right_w, work_h - 142);
+        lv_obj_set_pos(music_empty_card, lib_right_x, 114);
         lv_obj_set_size(music_empty_card, lib_right_w, 500);
 
         /* Music player page (landscape workspace: keeps 4-tab left rail visible) */

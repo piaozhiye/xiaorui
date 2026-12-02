@@ -332,6 +332,8 @@ static int music_library_from_path(const char *path, xr_music_track_t *tracks,
         (void)copy_json_string(item, "folder", track->folder, sizeof(track->folder));
         (void)copy_json_string(item, "format", track->format,
                                sizeof(track->format));
+        (void)copy_json_string(item, "source", track->source,
+                               sizeof(track->source));
         const char *size_field = strstr(item, "\"size_bytes\":");
         if (size_field) {
             const char *value = size_field + strlen("\"size_bytes\":");
