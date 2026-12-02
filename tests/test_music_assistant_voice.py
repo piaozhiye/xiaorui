@@ -32,6 +32,9 @@ class FakeMAWebSocket:
     def __exit__(self, *_args):
         return False
 
+    def close(self):
+        return None
+
     def send(self, raw):
         command = json.loads(raw)
         self.sent.append(command)
@@ -409,6 +412,23 @@ class MusicAssistantVoiceTests(unittest.TestCase):
         self.assertLessEqual(timeouts["players/all"], 4.0)
         self.assertGreater(timeouts["music/search"], 6.0)
         self.assertGreater(timeouts["player_queues/play_media"], 8.0)
+
+    def test_status_snapshot_reuses_authenticated_websocket_and_recovers_on_drop(self):
+        first = status_snapshot(self.conn)
+        second = status_snapshot(self.conn)
+        self.assertTrue(first["ok"])
+        self.assertTrue(second["ok"])
+        self.assertEqual(sum(1 for c in self.ws.sent if c["command"] == "auth"), 1)
+
+        # Simulate idle disconnect on the cached socket; next call must reconnect.
+        original_send = self.ws.send
+        def fail_once(raw):
+            self.ws.send = original_send
+            raise ConnectionResetError("peer closed idle socket")
+        self.ws.send = fail_once
+        third = status_snapshot(self.conn)
+        self.assertTrue(third["ok"])
+        self.assertEqual(sum(1 for c in self.ws.sent if c["command"] == "auth"), 2)
 
 
 if __name__ == "__main__":

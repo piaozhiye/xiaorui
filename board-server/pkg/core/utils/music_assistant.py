@@ -11,6 +11,7 @@ import os
 import random
 import re
 import stat
+import threading
 import time
 from urllib.parse import urlsplit, urlunsplit
 
@@ -115,6 +116,73 @@ def _websocket_url(url):
 _DEFAULT_COMMAND_TIMEOUT = 4.0
 _PLAY_MEDIA_TIMEOUT = 12.0
 _SEARCH_TIMEOUT = 8.0
+
+_POOL_LOCK = threading.Lock()
+_CACHED_KEY = None
+_CACHED_WS = None
+_CACHED_MA = None
+
+
+def _close_cached_connection():
+    global _CACHED_KEY, _CACHED_WS, _CACHED_MA
+    ws = _CACHED_WS
+    _CACHED_KEY = None
+    _CACHED_WS = None
+    _CACHED_MA = None
+    if ws is not None:
+        try:
+            ws.close()
+        except Exception:
+            pass
+
+
+def _run_with_ma(cfg, device_name, fn, *, retry_on_disconnect=True):
+    """Run fn(ma) over a reusable authenticated WebSocket session.
+
+    Reusing one connection per (endpoint, credentials, device_name) avoids
+    re-authenticating every ~2 seconds during status polling and reduces
+    contention on Music Assistant's event loop.
+    """
+    global _CACHED_KEY, _CACHED_WS, _CACHED_MA
+    _validate_connection_config(cfg)
+    ws_url = _websocket_url(cfg["url"])
+    key = (
+        id(websocket_connect), ws_url, cfg["token"],
+        cfg["username"], cfg["password"], device_name,
+    )
+    with _POOL_LOCK:
+        for attempt in range(2 if retry_on_disconnect else 1):
+            reused = False
+            if _CACHED_KEY == key and _CACHED_MA is not None:
+                ma = _CACHED_MA
+                reused = True
+            else:
+                _close_cached_connection()
+                ws = websocket_connect(ws_url, open_timeout=4, close_timeout=1,
+                                       max_size=2 * 1024 * 1024)
+                ma = _MAConnection(ws)
+                try:
+                    _authenticate(ma, cfg, device_name=device_name)
+                except Exception:
+                    try:
+                        ws.close()
+                    except Exception:
+                        pass
+                    raise
+                _CACHED_KEY = key
+                _CACHED_WS = ws
+                _CACHED_MA = ma
+            try:
+                return fn(ma)
+            except MusicAssistantError as exc:
+                if isinstance(exc.__cause__, TimeoutError):
+                    _close_cached_connection()
+                raise
+            except Exception:
+                _close_cached_connection()
+                if reused and attempt == 0 and retry_on_disconnect:
+                    continue
+                raise
 
 
 class _MAConnection:
@@ -255,18 +323,18 @@ def _choose_track(results, query):
     return tracks[0]
 
 
-def _authenticate(ma, cfg):
+def _authenticate(ma, cfg, *, device_name="小瑞音乐"):
     if cfg["token"]:
-        ma.command("auth", {"token": cfg["token"], "device_name": "小瑞音乐"})
+        ma.command("auth", {"token": cfg["token"], "device_name": device_name})
         return
     login = ma.command("auth/login", {
         "username": cfg["username"], "password": cfg["password"],
-        "device_name": "小瑞音乐",
+        "device_name": device_name,
     })
     token = login.get("access_token", login.get("token")) if isinstance(login, dict) else None
     if not token:
         raise MusicAssistantError("Music Assistant 登录失败")
-    ma.command("auth", {"token": token, "device_name": "小瑞音乐"})
+    ma.command("auth", {"token": token, "device_name": device_name})
 
 
 def create_long_lived_token(base_url, username, password, token_name="小瑞音乐"):
@@ -320,12 +388,7 @@ def browse(conn, *, query="", offset=0, limit=24):
             or not 1 <= limit <= 100):
         raise MusicAssistantError("曲库分页参数无效")
     cfg = _get_config(conn)
-    _validate_connection_config(cfg)
-    ws_url = _websocket_url(cfg["url"])
-    with websocket_connect(ws_url, open_timeout=4, close_timeout=1,
-                           max_size=2 * 1024 * 1024) as ws:
-        ma = _MAConnection(ws)
-        _authenticate(ma, cfg)
+    def _browse(ma):
         provider_ids = _provider_ids(ma, cfg["provider_domain"])
         if query.strip():
             args = {"search_query": query.strip(), "media_types": ["track"],
@@ -344,6 +407,8 @@ def browse(conn, *, query="", offset=0, limit=24):
         result = ma.command("music/tracks/library_items", args)
         return [item for item in _as_items(result) if isinstance(item, dict)]
 
+    return _run_with_ma(cfg, "小瑞音乐", _browse, retry_on_disconnect=True)
+
 
 def play_media(conn, media):
     """Queue one exact MA catalog item, keeping its provider identity intact."""
@@ -352,17 +417,14 @@ def play_media(conn, media):
         return {"ok": False, "error": "Music Assistant 曲目无效"}
     cfg = _get_config(conn)
     try:
-        _validate_connection_config(cfg)
-        ws_url = _websocket_url(cfg["url"])
-        with websocket_connect(ws_url, open_timeout=4, close_timeout=1,
-                               max_size=2 * 1024 * 1024) as ws:
-            ma = _MAConnection(ws)
-            _authenticate(ma, cfg)
-            player, queue = _select_player(ma, cfg)
+        def _play(ma):
+            _player, queue = _select_player(ma, cfg)
             ma.command("player_queues/play_media", {
                 "queue_id": queue["queue_id"], "media": media,
                 "option": "replace", "start_from_beginning": True,
             }, timeout=_PLAY_MEDIA_TIMEOUT)
+
+        _run_with_ma(cfg, "小瑞音乐", _play, retry_on_disconnect=True)
         title = str(media.get("name") or media.get("title") or "所选歌曲")
         return {"ok": True, "response": f"正在播放{title}"}
     except MusicAssistantError as exc:
@@ -374,13 +436,10 @@ def play_media(conn, media):
 def status_snapshot(conn):
     """Return the MA queue's currently playing item for the native player UI."""
     cfg = _get_config(conn)
-    _validate_connection_config(cfg)
-    ws_url = _websocket_url(cfg["url"])
-    with websocket_connect(ws_url, open_timeout=4, close_timeout=1,
-                           max_size=2 * 1024 * 1024) as ws:
-        ma = _MAConnection(ws)
-        _authenticate(ma, cfg)
-        _player, queue = _select_player(ma, cfg)
+    _player, queue = _run_with_ma(
+        cfg, "小瑞音乐", lambda ma: _select_player(ma, cfg),
+        retry_on_disconnect=True,
+    )
     queue_item = queue.get("current_item") or {}
     if not isinstance(queue_item, dict):
         queue_item = {}
