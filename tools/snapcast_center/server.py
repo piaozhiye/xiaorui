@@ -56,6 +56,27 @@ def _music_assistant_get(server, request_path, query_string=""):
     try:
         if request_path.endswith("/status"):
             result = catalog.status()
+        elif request_path.endswith("/playlists"):
+            query = urllib.parse.parse_qs(query_string, keep_blank_values=True)
+            try:
+                page = max(0, int(query.get("page", ["0"])[0]))
+                page_size = min(50, max(1, int(query.get("page_size", ["24"])[0])))
+            except ValueError:
+                page, page_size = 0, 24
+            result = catalog.playlists(page * page_size, page_size)
+            result = {"ok": True, "source": "music_assistant", **result,
+                      "page": page, "page_size": page_size}
+        elif request_path.endswith("/playlist/tracks"):
+            query = urllib.parse.parse_qs(query_string, keep_blank_values=True)
+            uri = query.get("uri", [""])[0].strip()
+            try:
+                page = max(0, int(query.get("page", ["0"])[0]))
+                page_size = min(50, max(1, int(query.get("page_size", ["24"])[0])))
+            except ValueError:
+                page, page_size = 0, 24
+            result = catalog.playlist_tracks(uri, page, page_size)
+            result = {"ok": True, "source": "music_assistant", **result,
+                      "page": page, "page_size": page_size}
         else:
             query = urllib.parse.parse_qs(query_string, keep_blank_values=True)
             search = query.get("q", [""])[0].strip()
@@ -693,7 +714,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, "application/json; charset=utf-8",
                               json.dumps({"ok": True, **catalog.connection_settings()},
                                          ensure_ascii=False))
-        if request_path in ("/api/ma/library", "/api/ma/status"):
+        if request_path in ("/api/ma/library", "/api/ma/status",
+                            "/api/ma/playlists", "/api/ma/playlist/tracks"):
             status, result = _music_assistant_get(
                 self.server, request_path,
                 urllib.parse.urlsplit(self.path).query)
@@ -1692,7 +1714,8 @@ class LoopbackVoiceHandler(Handler):
         if self.path == "/health":
             return self._send(200, "application/json", '{"ok":true}')
         request_path = urllib.parse.urlsplit(self.path).path
-        if request_path in ("/api/ma/library", "/api/ma/status"):
+        if request_path in ("/api/ma/library", "/api/ma/status",
+                            "/api/ma/playlists", "/api/ma/playlist/tracks"):
             status, result = _music_assistant_get(
                 self.server, request_path,
                 urllib.parse.urlsplit(self.path).query)

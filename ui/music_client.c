@@ -165,7 +165,10 @@ static int simple_http(const char *method, const char *path, const char *body,
     if (port < 1 || port > 65535 || capacity < 2) return -1;
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
-    struct timeval timeout = {.tv_sec = 0, .tv_usec = 500000};
+    struct timeval timeout =
+        (strstr(path, "/api/ma/play") != NULL || strstr(path, "/api/ma/playlist") != NULL)
+            ? (struct timeval){.tv_sec = 5, .tv_usec = 0}
+            : (struct timeval){.tv_sec = 0, .tv_usec = 500000};
     (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
     struct sockaddr_in address = {.sin_family = AF_INET,
@@ -371,6 +374,44 @@ int xr_music_client_ma_library(xr_music_track_t *tracks, unsigned long capacity,
 {
     return music_library_from_path("/api/ma/library?page=0&page_size=24",
                                    tracks, capacity, count, error,
+                                   (size_t)error_capacity);
+}
+
+int xr_music_client_ma_playlists(xr_music_track_t *playlists, unsigned long capacity,
+                                 unsigned long *count, char *error,
+                                 unsigned long error_capacity)
+{
+    return music_library_from_path("/api/ma/playlists?page=0&page_size=24",
+                                   playlists, capacity, count, error,
+                                   (size_t)error_capacity);
+}
+
+int xr_music_client_ma_playlist_tracks(const char *playlist_uri,
+                                       xr_music_track_t *tracks,
+                                       unsigned long capacity,
+                                       unsigned long *count, char *error,
+                                       unsigned long error_capacity)
+{
+    if (!playlist_uri || !*playlist_uri || strlen(playlist_uri) > 512)
+        return -1;
+    static const char hex[] = "0123456789ABCDEF";
+    char path[1600];
+    size_t used = (size_t)snprintf(path, sizeof(path),
+                                   "/api/ma/playlist/tracks?page=0&page_size=24&uri=");
+    for (const unsigned char *p = (const unsigned char *)playlist_uri; *p; ++p) {
+        if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+            (*p >= '0' && *p <= '9') || *p == '-' || *p == '_' || *p == '.' || *p == '~') {
+            if (used + 1 >= sizeof(path)) return -1;
+            path[used++] = (char)*p;
+        } else {
+            if (used + 3 >= sizeof(path)) return -1;
+            path[used++] = '%';
+            path[used++] = hex[(*p >> 4) & 0xF];
+            path[used++] = hex[*p & 0xF];
+        }
+    }
+    path[used] = '\0';
+    return music_library_from_path(path, tracks, capacity, count, error,
                                    (size_t)error_capacity);
 }
 

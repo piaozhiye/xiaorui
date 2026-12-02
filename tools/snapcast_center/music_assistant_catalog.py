@@ -17,6 +17,7 @@ from types import SimpleNamespace
 class MusicAssistantCatalog:
     def __init__(self, credentials_path=None):
         self._media = {}
+        self._playlists = {}
         self._lock = threading.RLock()
         self._cover_url = ""
         self._cover_inflight = False
@@ -206,15 +207,24 @@ class MusicAssistantCatalog:
         self._save_credentials(base_url, token)
         return {"ok": True, "configured": True, "base_url": base_url}
 
-    def library(self, query="", offset=0, limit=24):
-        client, conn = self._client()
-        media_items = client.browse(conn, query=query, offset=offset, limit=limit + 1)
-        has_more = len(media_items) > limit
-        media_items = media_items[:limit]
+    _BUILTIN_PLAYLIST_NAMES = {
+        "500 random tracks (from library)": "随机 500 首",
+        "all favorited tracks": "全部收藏",
+        "infinite mix (favorites)": "无限混音（收藏）",
+        "infinite mix (library)": "无限混音（曲库）",
+        "random album (from library)": "随机专辑",
+        "random artist (from library)": "随机歌手",
+        "recently added tracks": "最近添加",
+        "recently played tracks": "最近播放",
+    }
+
+    def _format_track_items(self, media_items):
         tracks = []
         media_cache = {}
         thumb_jobs = []
         for item in media_items:
+            if not isinstance(item, dict):
+                continue
             uri = item.get("uri")
             if not isinstance(uri, str) or not uri:
                 continue
@@ -245,11 +255,110 @@ class MusicAssistantCatalog:
             media_cache[uri] = item
         if thumb_jobs:
             self._schedule_thumbs_update(thumb_jobs)
+        return tracks, media_cache
+
+    def library(self, query="", offset=0, limit=24):
+        client, conn = self._client()
+        media_items = client.browse(conn, query=query, offset=offset, limit=limit + 1)
+        has_more = len(media_items) > limit
+        media_items = media_items[:limit]
+        tracks, media_cache = self._format_track_items(media_items)
         # Bound the cache to the visible catalog window; requests cannot use an
         # arbitrary media URI to ask MA to fetch content.
         with self._lock:
             self._media = media_cache
         return {"tracks": tracks, "total": None if has_more else offset + len(tracks),
+                "has_more": has_more}
+
+    @classmethod
+    def _is_builtin_playlist(cls, item):
+        if not isinstance(item, dict):
+            return False
+        domains = [str(pm.get("provider_domain") or "").casefold()
+                   for pm in (item.get("provider_mappings") or ()) if isinstance(pm, dict)]
+        return bool(domains) and all(d == "builtin" for d in domains)
+
+    def playlists(self, offset=0, limit=24):
+        client, conn = self._client()
+        cfg = client._get_config(conn)
+        raw_items = client._run_with_ma(
+            cfg, "歌单列表",
+            lambda ma: ma.command("music/playlists/library_items",
+                                  {"limit": limit + 1, "offset": offset}),
+            retry_on_disconnect=True,
+        )
+        if not isinstance(raw_items, list):
+            raw_items = []
+        has_more = len(raw_items) > limit
+        raw_items = raw_items[:limit]
+        # Put user playlists (QQ Music / NetEase / local) before MA builtin mixes.
+        raw_items.sort(key=lambda it: (1 if self._is_builtin_playlist(it) else 0,
+                                       str(it.get("name") or "").casefold()))
+        tracks = []
+        playlist_cache = {}
+        thumb_jobs = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            uri = item.get("uri")
+            if not isinstance(uri, str) or not uri:
+                continue
+            raw_name = str(item.get("name") or "未命名歌单")
+            builtin = self._is_builtin_playlist(item)
+            title = self._BUILTIN_PLAYLIST_NAMES.get(raw_name.casefold(), raw_name)
+            source = "MA 智能" if builtin else self._source_label(uri, item)
+            subtitle = "MA 智能歌单" if builtin else f"{source}歌单"
+            thumb_url = self._first_image_url(item)
+            thumb_path = ""
+            if thumb_url:
+                digest = hashlib.md5(thumb_url.encode("utf-8")).hexdigest()[:12]
+                target = self.thumbs_dir / f"{digest}.bmp"
+                thumb_path = str(target)
+                if not target.is_file():
+                    thumb_jobs.append((thumb_url, target))
+            tracks.append({"id": uri, "title": title, "artist": subtitle,
+                           "album": "点击查看曲目", "duration_seconds": 0,
+                           "format": "playlist", "source": source,
+                           "thumb_path": thumb_path, "size_bytes": 0})
+            playlist_cache[uri] = item
+        if thumb_jobs:
+            self._schedule_thumbs_update(thumb_jobs)
+        with self._lock:
+            self._playlists = playlist_cache
+        return {"tracks": tracks, "total": None if has_more else offset + len(tracks),
+                "has_more": has_more}
+
+    def playlist_tracks(self, playlist_uri, page=0, limit=24):
+        if not isinstance(playlist_uri, str) or not playlist_uri.strip():
+            raise ValueError("歌单标识无效")
+        with self._lock:
+            cached = self._playlists.get(playlist_uri)
+        if isinstance(cached, dict) and cached.get("item_id"):
+            item_id = str(cached["item_id"])
+            provider = str(cached.get("provider") or "library")
+        elif "://playlist/" in playlist_uri:
+            provider, item_id = playlist_uri.split("://playlist/", 1)
+        else:
+            raise ValueError("请先刷新歌单列表")
+        client, conn = self._client()
+        cfg = client._get_config(conn)
+        raw_items = client._run_with_ma(
+            cfg, "歌单曲目",
+            lambda ma: ma.command("music/playlists/playlist_tracks", {
+                "item_id": item_id,
+                "provider_instance_id_or_domain": provider,
+                "page": page,
+            }),
+            retry_on_disconnect=True,
+        )
+        if not isinstance(raw_items, list):
+            raw_items = []
+        has_more = len(raw_items) > limit
+        raw_items = raw_items[:limit]
+        tracks, media_cache = self._format_track_items(raw_items)
+        with self._lock:
+            self._media = media_cache
+        return {"tracks": tracks, "total": None if has_more else len(tracks),
                 "has_more": has_more}
 
     @staticmethod
@@ -275,10 +384,59 @@ class MusicAssistantCatalog:
 
     def play(self, uri):
         with self._lock:
+            playlist = self._playlists.get(uri)
             media = self._media.get(uri)
+            ordered_items = []
+            if media is not None:
+                keys = list(self._media.keys())
+                idx = keys.index(uri)
+                ordered_keys = keys[idx:] + keys[:idx]
+                ordered_items = [self._media[k] for k in ordered_keys[:50]]
+        if playlist is not None:
+            client, conn = self._client()
+            if hasattr(client, "_run_with_ma") and hasattr(client, "_get_config"):
+                cfg = client._get_config(conn)
+                timeout = getattr(client, "_PLAY_MEDIA_TIMEOUT", 12.0)
+                try:
+                    def _play_playlist(ma):
+                        _player, queue = client._select_player(ma, cfg)
+                        ma.command("player_queues/play_media", {
+                            "queue_id": queue["queue_id"],
+                            "media": playlist,
+                            "option": "replace",
+                            "start_from_beginning": True,
+                        }, timeout=timeout)
+                    client._run_with_ma(cfg, "小瑞音乐", _play_playlist,
+                                        retry_on_disconnect=True)
+                    raw_name = str(playlist.get("name") or "所选歌单")
+                    title = self._BUILTIN_PLAYLIST_NAMES.get(raw_name.casefold(), raw_name)
+                    return {"ok": True, "response": f"正在播放歌单：{title}"}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
+            return client.play_media(conn, playlist)
         if media is None:
             return {"ok": False, "error": "请先刷新 MA 曲库再选择歌曲"}
         client, conn = self._client()
+        if (len(ordered_items) > 1
+                and hasattr(client, "_run_with_ma")
+                and hasattr(client, "_get_config")):
+            cfg = client._get_config(conn)
+            timeout = getattr(client, "_PLAY_MEDIA_TIMEOUT", 12.0)
+            try:
+                def _play_queue(ma):
+                    _player, queue = client._select_player(ma, cfg)
+                    ma.command("player_queues/play_media", {
+                        "queue_id": queue["queue_id"],
+                        "media": ordered_items,
+                        "option": "replace",
+                        "start_from_beginning": True,
+                    }, timeout=timeout)
+                client._run_with_ma(cfg, "小瑞音乐", _play_queue,
+                                    retry_on_disconnect=True)
+                title = str(media.get("name") or media.get("title") or "所选歌曲")
+                return {"ok": True, "response": f"正在播放{title}"}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
         return client.play_media(conn, media)
 
     def control(self, action, volume=None):
