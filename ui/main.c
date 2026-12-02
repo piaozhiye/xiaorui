@@ -1322,25 +1322,30 @@ static lv_obj_t *build_music_track_row(unsigned long index) {
     };
     xr_music_track_t *track = &music_tracks[index];
     uint32_t accent = row_accents[index % 3];
-    int y = (int)index * 154;
-    lv_obj_t *row = panel(music_library_list, 0, y, 920, 140,
-                          mix_color(0x142235, accent, 8), 24);
+    int list_w = music_library_list
+        ? (int)lv_obj_get_style_width(music_library_list, LV_PART_MAIN) : 972;
+    if (list_w < 600) list_w = 972;
+    int row_w = list_w - 16;
+    int row_h = 116;
+    int y = (int)index * 128;
+    lv_obj_t *row = panel(music_library_list, 0, y, row_w, row_h,
+                          0x182536, 22);
     lv_obj_set_style_border_width(row, 1, 0);
-    lv_obj_set_style_border_color(row, lv_color_hex(accent), 0);
-    lv_obj_set_style_border_opa(row, LV_OPA_30, 0);
+    lv_obj_set_style_border_color(row, lv_color_hex(0x2b3e52), 0);
+    lv_obj_set_style_border_opa(row, LV_OPA_70, 0);
 
-    lv_obj_t *badge = panel(row, 18, 30, 76, 76,
-                            mix_color(0x1b2838, accent, 22), 22);
+    lv_obj_t *badge = panel(row, 18, 20, 76, 76,
+                            mix_color(0x1b2838, accent, 22), 20);
     lv_obj_set_style_border_width(badge, 1, 0);
     lv_obj_set_style_border_color(badge, lv_color_hex(accent), 0);
-    lv_obj_set_style_border_opa(badge, LV_OPA_50, 0);
+    lv_obj_set_style_border_opa(badge, LV_OPA_40, 0);
     lv_obj_t *note = label(badge, "♫", 0, 11, 76, title_font.font, accent);
     lv_obj_set_style_text_align(note, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_t *thumb = lv_canvas_create(row);
     lv_obj_remove_style_all(thumb);
-    lv_obj_set_pos(thumb, 20, 32);
+    lv_obj_set_pos(thumb, 20, 22);
     lv_obj_set_size(thumb, XR_TRACK_THUMB_SIZE, XR_TRACK_THUMB_SIZE);
-    lv_obj_set_style_radius(thumb, 20, 0);
+    lv_obj_set_style_radius(thumb, 18, 0);
     lv_obj_set_style_clip_corner(thumb, true, 0);
     lv_obj_clear_flag(thumb, LV_OBJ_FLAG_CLICKABLE);
     music_track_thumb_canvases[index] = thumb;
@@ -1357,80 +1362,75 @@ static lv_obj_t *build_music_track_row(unsigned long index) {
         lv_obj_add_flag(thumb, LV_OBJ_FLAG_HIDDEN);
     }
 
-    lv_obj_t *title = label(row, track->title, 116, 10, 620,
-                            title_font.font, 0xf2f0e8);
+    int text_w = row_w - 392;
+    if (text_w < 260) text_w = 260;
+    lv_obj_t *title = label(row, track->title, 114, 18, text_w,
+                            title_font.font, 0xf4f2eb);
     lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(title, 620);
+    lv_obj_set_width(title, text_w);
+
+    const char *artist = track->artist[0] ? track->artist : "歌手未知";
+    const char *album = track->album[0] ? track->album : "专辑未知";
+    char identity[XR_MUSIC_TEXT_CAP * 2 + 8];
+    snprintf(identity, sizeof(identity), "%s  ·  %s", artist, album);
+    lv_obj_t *metadata = label(row, identity, 114, 64, text_w,
+                               body_font.font, 0x9eb0bc);
+    lv_label_set_long_mode(metadata, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(metadata, text_w);
+
+    /* Right side: compact colored source badge + duration chip */
+    int src_x = row_w - 258;
+    if (music_library_ma) {
+        int bucket = ma_track_source_bucket(track);
+        const char *src_short = bucket == 2 ? "QQ 音乐"
+                              : (bucket == 3 ? "网易云" : "本地");
+        uint32_t src_color = bucket == 2 ? 0x4cd995
+                           : (bucket == 3 ? 0xf07b82 : 0x69d4c2);
+        lv_obj_t *src_chip = panel(row, src_x, 39, 112, 38,
+                                   mix_color(0x162230, src_color, 18),
+                                   LV_RADIUS_CIRCLE);
+        lv_obj_set_style_border_width(src_chip, 1, 0);
+        lv_obj_set_style_border_color(src_chip, lv_color_hex(src_color), 0);
+        lv_obj_set_style_border_opa(src_chip, LV_OPA_50, 0);
+        lv_obj_t *src_lbl = label(src_chip, src_short, 0, 2, 112, tag_font, src_color);
+        lv_obj_set_style_text_align(src_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    } else if (track->format[0]) {
+        lv_obj_t *fmt_chip = panel(row, src_x, 39, 112, 38,
+                                   mix_color(0x162230, 0x69d4c2, 16),
+                                   LV_RADIUS_CIRCLE);
+        lv_obj_t *fmt_lbl = label(fmt_chip, track->format, 0, 2, 112, tag_font, 0x8fe3c3);
+        lv_obj_set_style_text_align(fmt_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    }
 
     char duration[16];
     if (track->duration_seconds > 0)
         snprintf(duration, sizeof(duration), "%d:%02d",
                  track->duration_seconds / 60, track->duration_seconds % 60);
     else
-        snprintf(duration, sizeof(duration), "時长未知");
-    lv_obj_t *duration_chip = panel(row, 758, 12, 132, 38,
-                                    mix_color(0x1c2938, accent, 18),
-                                    LV_RADIUS_CIRCLE);
+        snprintf(duration, sizeof(duration), "--:--");
+    lv_obj_t *duration_chip = panel(row, row_w - 134, 39, 114, 38,
+                                    0x1f2f42, LV_RADIUS_CIRCLE);
     lv_obj_set_style_border_width(duration_chip, 1, 0);
-    lv_obj_set_style_border_color(duration_chip, lv_color_hex(accent), 0);
-    lv_obj_set_style_border_opa(duration_chip, LV_OPA_40, 0);
-    music_track_duration_labels[index] = label(duration_chip, duration, 0, 0,
-                                                132, tag_font, accent);
+    lv_obj_set_style_border_color(duration_chip, lv_color_hex(0x364d64), 0);
+    music_track_duration_labels[index] = label(duration_chip, duration, 0, 2,
+                                                114, tag_font, 0xcad6de);
     lv_obj_set_style_text_align(music_track_duration_labels[index],
                                 LV_TEXT_ALIGN_CENTER, 0);
 
-    const char *artist = track->artist[0] ? track->artist : "歌手未知";
-    const char *album = track->album[0] ? track->album : "专辑未知";
-    char identity[XR_MUSIC_TEXT_CAP * 2 + 8];
-    snprintf(identity, sizeof(identity), "%s  ·  %s", artist, album);
-    lv_obj_t *metadata = label(row, identity, 118, 54, 680,
-                               body_font.font, 0xb8c1c8);
-    lv_label_set_long_mode(metadata, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(metadata, 680);
-
-    if (music_library_ma) {
-        int bucket = ma_track_source_bucket(track);
-        const char *src_text = bucket == 2 ? "QQ 音乐 · Music Assistant"
-                             : (bucket == 3 ? "网易云音乐 · Music Assistant"
-                                            : "本地音乐 · Music Assistant");
-        uint32_t src_color = bucket == 2 ? 0x4cd995
-                           : (bucket == 3 ? 0xf07b82 : 0x69d4c2);
-        lv_obj_t *file_info = label(row, src_text, 118, 94, 680,
-                                    small_font.font, src_color);
-        lv_label_set_long_mode(file_info, LV_LABEL_LONG_DOT);
-        lv_obj_set_width(file_info, 680);
-        music_track_rows[index] = row;
-        music_track_marks[index] = label(row, "♪", 842, 78, 48,
-                                         title_font.font, accent);
-        lv_obj_add_flag(music_track_marks[index], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_bg_color(row, lv_color_hex(0x2d435a), LV_STATE_PRESSED);
-        lv_obj_set_style_border_color(row, lv_color_hex(0x8fe3c3), LV_STATE_PRESSED);
-        lv_obj_add_event_cb(row, play_library_track, LV_EVENT_CLICKED, track);
-        return row;
-    }
-    const char *folder = track->folder[0] ? track->folder : "音乐库根目录";
-    char format[12] = "音频";
-    if (track->format[0])
-        snprintf(format, sizeof(format), "%s", track->format);
-    char size[20];
-    if (track->size_bytes > 0)
-        snprintf(size, sizeof(size), "%.1f MB",
-                 (double)track->size_bytes / (1024.0 * 1024.0));
-    else
-        snprintf(size, sizeof(size), "大小未知");
-    char detail[XR_MUSIC_TEXT_CAP + 48];
-    snprintf(detail, sizeof(detail), "%s  ·  %s  ·  %s", folder, format, size);
-    lv_obj_t *file_info = label(row, detail, 118, 94, 680,
-                                small_font.font, 0x8fa0aa);
-    lv_label_set_long_mode(file_info, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(file_info, 680);
+    /* Playing highlight pill (shown on the active row) */
+    lv_obj_t *playing_pill = panel(row, src_x, 39, 112, 38,
+                                   0x4a3b26, LV_RADIUS_CIRCLE);
+    lv_obj_set_style_border_width(playing_pill, 1, 0);
+    lv_obj_set_style_border_color(playing_pill, lv_color_hex(0xf0b36f), 0);
+    lv_obj_t *playing_lbl = label(playing_pill, "♪ 播放中", 0, 2, 112, tag_font, 0xffc87a);
+    lv_obj_set_style_text_align(playing_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_add_flag(playing_pill, LV_OBJ_FLAG_HIDDEN);
 
     music_track_rows[index] = row;
-    music_track_marks[index] = label(row, "♪", 842, 78, 48,
-                                     title_font.font, accent);
-    lv_obj_add_flag(music_track_marks[index], LV_OBJ_FLAG_HIDDEN);
+    music_track_marks[index] = playing_pill;
     lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(row, lv_color_hex(0x2d435a), LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(row, lv_color_hex(0x8fe3c3), LV_STATE_PRESSED);
     lv_obj_add_event_cb(row, play_library_track, LV_EVENT_CLICKED, track);
     return row;
 }
@@ -1586,7 +1586,7 @@ static void rebuild_filtered_music_rows(void) {
             continue;
         lv_obj_t *row = build_music_track_row(i);
         if (row)
-            lv_obj_set_y(row, (lv_coord_t)(shown * 138));
+            lv_obj_set_y(row, (lv_coord_t)(shown * 128));
         shown++;
     }
     if (shown == 0 && music_track_count > 0) {
