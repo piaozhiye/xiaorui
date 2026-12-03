@@ -43,6 +43,8 @@ static lv_obj_t *settings_ma_url_label;
 static lv_obj_t *settings_sound_card;
 static lv_obj_t *settings_device_card;
 static lv_obj_t *settings_ma_status;
+static lv_obj_t *settings_ma_admin_label;
+static uint64_t settings_ma_admin_checked_ms;
 static lv_obj_t *settings_network_status;
 static lv_obj_t *settings_exit_button;
 static lv_obj_t *settings_exit_hint;
@@ -3148,8 +3150,32 @@ static void refresh_settings_network(uint64_t now_ms) {
     settings_update_ma_qr(lan_address, ma_online);
 }
 
+static void refresh_settings_ma_admin(uint64_t now_ms) {
+    if (!settings_ma_admin_label) return;
+    if (settings_ma_admin_checked_ms && now_ms - settings_ma_admin_checked_ms < 3000)
+        return;
+    settings_ma_admin_checked_ms = now_ms;
+    const char *path = getenv("XR_UI_MA_ADMIN_FILE");
+    if (!path || !*path) path = "/data/xiaorui/snapcast/music-state/ma-admin-display.txt";
+    char user[64] = {0}, pass[96] = {0}, text[240] = {0};
+    FILE *file = fopen(path, "r");
+    if (file) {
+        if (fgets(user, sizeof(user), file) && fgets(pass, sizeof(pass), file)) {
+            user[strcspn(user, "\r\n")] = '\0';
+            pass[strcspn(pass, "\r\n")] = '\0';
+            if (user[0] && pass[0])
+                snprintf(text, sizeof(text),
+                         "MA 管理账号：%s    密码：%s", user, pass);
+        }
+        fclose(file);
+    }
+    if (strcmp(lv_label_get_text(settings_ma_admin_label), text))
+        lv_label_set_text(settings_ma_admin_label, text);
+}
+
 static void refresh_settings_ma(uint64_t now_ms) {
     if (!settings_ma_status) return;
+    refresh_settings_ma_admin(now_ms);
     pthread_mutex_lock(&music_ma_cache_mutex);
     bool online = music_ma_status_cache_ready &&
                   now_ms - music_ma_cache_updated_ms <= 6000;
@@ -3260,6 +3286,8 @@ static void build_settings(lv_obj_t *screen) {
           290, 140, 620, tag_font, 0xa9b5c5);
     settings_ma_url_label = label(settings_ma_card, "等待服务和局域网就绪…",
                                    290, 246, 620, tag_font, 0xf0b36f);
+    settings_ma_admin_label = label(settings_ma_card, "", 290, 296, 620,
+                                     tag_font, 0xf1d2a1);
     refresh_settings_ma(monotonic_ms());
 
     lv_obj_t *details = panel(settings_page, 64, 1580, 952, 550, 0x1b2939, 28);

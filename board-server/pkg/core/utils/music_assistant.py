@@ -10,6 +10,7 @@ import json
 import os
 import random
 import re
+import secrets
 import stat
 import tempfile
 import threading
@@ -271,10 +272,50 @@ def _is_loopback_player(player):
     return str(ip or "").strip() in ("127.0.0.1", "::1")
 
 
+_LAST_SNAPCAST_RELOAD = 0.0
+_SNAPCAST_RELOAD_INTERVAL = 30.0
+
+
+def _snapcast_players(ma):
+    return [p for p in _as_items(ma.command("players/all")) if isinstance(p, dict)
+            and p.get("available", True)
+            and "snapcast" in str(p.get("provider", p.get("provider_id", ""))).lower()]
+
+
+def _reload_snapcast_provider_best_effort(ma):
+    """Kick MA's Snapcast provider after a Snapserver restart.
+
+    MA retries a failed provider load with a long back-off, so a Snapserver
+    restart (e.g. on Wi-Fi/IP change) can leave MA without players for minutes.
+    """
+    global _LAST_SNAPCAST_RELOAD
+    now = time.monotonic()
+    if now - _LAST_SNAPCAST_RELOAD < _SNAPCAST_RELOAD_INTERVAL:
+        return []
+    _LAST_SNAPCAST_RELOAD = now
+    try:
+        providers = ma.command("config/providers") or []
+        ids = [p.get("instance_id") for p in providers
+               if isinstance(p, dict) and p.get("domain") == "snapcast"
+               and p.get("enabled") and p.get("instance_id")]
+        if not ids:
+            return []
+        for instance_id in ids:
+            ma.command("config/providers/reload", {"instance_id": instance_id}, timeout=10.0)
+        for _ in range(6):
+            time.sleep(0.5)
+            players = _snapcast_players(ma)
+            if players:
+                return players
+    except Exception:
+        pass
+    return []
+
+
 def _select_player(ma, cfg):
-    players = [p for p in _as_items(ma.command("players/all")) if isinstance(p, dict)
-               and p.get("available", True)
-               and "snapcast" in str(p.get("provider", p.get("provider_id", ""))).lower()]
+    players = _snapcast_players(ma)
+    if not players:
+        players = _reload_snapcast_provider_best_effort(ma)
     if cfg["player_id"]:
         players = [p for p in players if p.get("player_id") == cfg["player_id"]]
     if cfg["player_name"]:
@@ -494,6 +535,24 @@ def _save_ui_managed_config(base_url, access_token, credentials_path=None):
             pass
 
 
+def _write_private_text(path, text, mode):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".tmp.", dir=path.parent)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+
+
 def _wait_for_ma_http(base_url, wait_seconds=120):
     """Wait until local MA HTTP server responds (even with 401/404)."""
     probe_url = base_url.rstrip("/") + "/info"
@@ -539,7 +598,25 @@ def auto_provision_local(
 
     target_url = (base_url or os.environ.get("XR_MA_AUTO_URL", "") or "http://127.0.0.1:8095").strip()
     target_user = (username or os.environ.get("XR_MA_AUTO_USERNAME", "") or "xiaorui").strip()
-    target_pass = password or os.environ.get("XR_MA_AUTO_PASSWORD", "") or "xiaorui1234"
+    admin_dir = Path(creds_file).parent
+    admin_file = admin_dir / "ma-admin.json"
+    display_file = admin_dir.parent / "ma-admin-display.txt"
+    target_pass = password or os.environ.get("XR_MA_AUTO_PASSWORD", "")
+    if not target_pass:
+        # Per-device random admin password; persisted before MA setup so a
+        # crash between setup and token creation cannot lose it.
+        try:
+            saved = json.loads(admin_file.read_text(encoding="utf-8"))
+            if (isinstance(saved, dict) and saved.get("username") == target_user
+                    and isinstance(saved.get("password"), str) and len(saved["password"]) >= 8):
+                target_pass = saved["password"]
+        except (OSError, ValueError, TypeError):
+            pass
+    if not target_pass:
+        alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
+        target_pass = "".join(secrets.choice(alphabet) for _ in range(12))
+        _write_private_text(admin_file, json.dumps(
+            {"username": target_user, "password": target_pass}), 0o600)
 
     if not _wait_for_ma_http(target_url, wait_seconds=wait_seconds):
         return {"ok": False, "action": "ma_unreachable"}
@@ -563,6 +640,11 @@ def auto_provision_local(
         pass
 
     _save_ui_managed_config(target_url, token, credentials_path=creds_file)
+    # The device screen shows these so the owner can sign in to MA's :8095 page.
+    try:
+        _write_private_text(display_file, f"{target_user}\n{target_pass}\n", 0o600)
+    except OSError:
+        pass
     return {"ok": True, "action": "provisioned", "base_url": target_url, "username": target_user}
 
 
