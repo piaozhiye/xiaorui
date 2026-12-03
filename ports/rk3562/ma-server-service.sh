@@ -174,16 +174,18 @@ case "$command_name" in
         docker_ready
         ensure_container
         # dockerd may start an auto-restart container before DHCP has populated
-        # the host resolver. Wait for the current network configuration, then
-        # repair Docker's per-container resolver snapshot on every boot.
+        # the host resolver. On first creation, ResolvConfPath is only allocated
+        # after the initial docker start, so ensure the container is running
+        # before syncing resolv.conf.
         wait_for_host_dns
-        sync_container_dns
         if container_running; then
+            sync_container_dns
             log "container already running: $NAME"
             exit 0
         fi
         "$DOCKER" start "$NAME" >/dev/null || fail "failed to start MA container"
         container_running || fail "MA container exited during startup; inspect logs with '$0 logs'"
+        sync_container_dns
         log "container started: $NAME (MA may still be initializing on TCP 8095)"
         ;;
     stop)
