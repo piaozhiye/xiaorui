@@ -662,11 +662,20 @@ _SUPPORTED_MUSIC_SOURCES = (
 _ACTIVE_FLOW_META = {}
 
 
-def _provider_count(ma, domain):
-    return sum(
-        1 for p in _as_items(ma.command("providers"))
-        if isinstance(p, dict) and p.get("domain") == domain
-    )
+def _provider_ids_by_domain(ma, domain):
+    return [
+        str(p.get("instance_id") or "")
+        for p in _as_items(ma.command("providers"))
+        if isinstance(p, dict) and p.get("domain") == domain and p.get("instance_id")
+    ]
+
+
+def _cleanup_old_instances(ma, old_ids):
+    for old_id in old_ids:
+        try:
+            ma.command("config/providers/remove", {"instance_id": old_id}, timeout=8.0)
+        except Exception:
+            pass
 
 
 def list_music_sources(conn):
@@ -700,7 +709,7 @@ def start_music_source_login(conn, domain, method="qq"):
         raise MusicAssistantError("不支持的音乐平台")
     cfg = _get_config(conn)
     def _start(ma):
-        before_count = _provider_count(ma, domain)
+        before_ids = _provider_ids_by_domain(ma, domain)
         step = ma.command("config/providers/setup", {
             "provider_domain": domain,
         }, timeout=15.0)
@@ -728,7 +737,7 @@ def start_music_source_login(conn, domain, method="qq"):
             raise MusicAssistantError("获取登录二维码失败")
         fid = step.get("flow_id") or flow_id or ""
         if fid:
-            _ACTIVE_FLOW_META[fid] = (domain, before_count)
+            _ACTIVE_FLOW_META[fid] = (domain, before_ids)
         return {
             "flow_id": fid,
             "type": step.get("type") or "",
@@ -755,8 +764,10 @@ def poll_music_source_login(conn, flow_id):
             if "unknown" in msg or "finished" in msg:
                 meta = _ACTIVE_FLOW_META.pop(fid, None)
                 if meta:
-                    domain, before_count = meta
-                    if _provider_count(ma, domain) > before_count:
+                    domain, before_ids = meta
+                    after_ids = _provider_ids_by_domain(ma, domain)
+                    if len(after_ids) > len(before_ids) or set(after_ids) - set(before_ids):
+                        _cleanup_old_instances(ma, before_ids)
                         return {
                             "flow_id": fid, "type": "finish", "step_id": "finish",
                             "image": "", "reason": "", "errors": {},
@@ -769,7 +780,11 @@ def poll_music_source_login(conn, flow_id):
         if not isinstance(step, dict):
             raise MusicAssistantError("查询登录状态失败")
         stype = step.get("type") or ""
-        if stype in ("finish", "abort", "error"):
+        if stype == "finish":
+            meta = _ACTIVE_FLOW_META.pop(fid, None)
+            if meta:
+                _cleanup_old_instances(ma, meta[1])
+        elif stype in ("abort", "error"):
             _ACTIVE_FLOW_META.pop(fid, None)
         return {
             "flow_id": step.get("flow_id") or fid,
