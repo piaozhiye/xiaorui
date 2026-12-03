@@ -78,4 +78,29 @@ int xr_music_client_play_queue(const xr_music_track_t *tracks,
                                unsigned long count, unsigned long index,
                                char *response, unsigned long response_capacity);
 
+#define XR_WIFI_NETWORK_CAP 16
+
+typedef struct {
+    char ssid[96];
+    int rssi;
+    int secured;
+    int connected;
+} xr_wifi_network_t;
+
+typedef struct {
+    int available;
+    int connected;
+    int rssi;
+    char state[32];
+    char ssid[96];
+    char ip[48];
+} xr_wifi_status_t;
+
+int xr_wifi_client_status(xr_wifi_status_t *status);
+int xr_wifi_client_scan(xr_wifi_network_t *networks, unsigned long capacity,
+                        unsigned long *count, char *error,
+                        unsigned long error_capacity);
+int xr_wifi_client_connect(const char *ssid, const char *password,
+                           char *response, unsigned long response_capacity);
+
 #endif

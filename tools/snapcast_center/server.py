@@ -28,6 +28,7 @@ from music_collections import CollectionError, MusicCollections
 from music_assistant_catalog import MusicAssistantCatalog
 from snapcast_control import SnapcastClient, SnapcastError
 from voice_volume import VoiceVolumeError, get_gain as get_voice_gain, set_gain as set_voice_gain
+import wifi_control
 
 _PAIRING_DISPLAY_LOCK = threading.Lock()
 
@@ -720,6 +721,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.server, request_path,
                 urllib.parse.urlsplit(self.path).query)
             return self._send(status, "application/json; charset=utf-8",
+                              json.dumps(result, ensure_ascii=False))
+        if request_path == "/api/wifi/status":
+            result = wifi_control.wifi_status()
+            return self._send(200, "application/json; charset=utf-8",
+                              json.dumps(result, ensure_ascii=False))
+        if request_path == "/api/wifi/scan":
+            result = wifi_control.wifi_scan()
+            code = 200 if result.get("ok") else 503
+            return self._send(code, "application/json; charset=utf-8",
                               json.dumps(result, ensure_ascii=False))
         if request_path == "/":
             page = pathlib.Path(__file__).with_name("music_ui.html").read_text(encoding="utf-8")
@@ -1727,6 +1737,15 @@ class LoopbackVoiceHandler(Handler):
                 urllib.parse.urlsplit(self.path).query)
             return self._send(status, "application/json; charset=utf-8",
                               json.dumps(result, ensure_ascii=False))
+        if request_path == "/api/wifi/status":
+            result = wifi_control.wifi_status()
+            return self._send(200, "application/json; charset=utf-8",
+                              json.dumps(result, ensure_ascii=False))
+        if request_path == "/api/wifi/scan":
+            result = wifi_control.wifi_scan()
+            code = 200 if result.get("ok") else 503
+            return self._send(code, "application/json; charset=utf-8",
+                              json.dumps(result, ensure_ascii=False))
         if urllib.parse.urlsplit(self.path).path == "/api/library":
             tracks = self.server.library.list_tracks()
             # This endpoint is loopback-only and intentionally omits file paths.
@@ -1784,6 +1803,19 @@ class LoopbackVoiceHandler(Handler):
         request_path = urllib.parse.urlsplit(self.path).path
         if request_path in ("/api/ma/play", "/api/ma/control"):
             return self._handle_ma_post(request_path)
+        if request_path == "/api/wifi/connect":
+            request = self._read_json_request()
+            if isinstance(request, tuple):
+                return
+            if not isinstance(request, dict):
+                return self._send(400, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"请求必须是 JSON 对象"}')
+            ssid = request.get("ssid", "")
+            password = request.get("password", "")
+            result = wifi_control.wifi_connect(ssid, password)
+            code = 200 if result.get("ok") else 400
+            return self._send(code, "application/json; charset=utf-8",
+                              json.dumps(result, ensure_ascii=False))
         if request_path != "/api/voice":
             return self._send(404, "application/json", '{"ok":false,"error":"not found"}')
         return super().do_POST()

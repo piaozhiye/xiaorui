@@ -165,11 +165,17 @@ static int simple_http(const char *method, const char *path, const char *body,
     if (port < 1 || port > 65535 || capacity < 2) return -1;
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
-    struct timeval timeout =
-        (strstr(path, "/api/ma/play") != NULL || strstr(path, "/api/ma/playlist") != NULL ||
-         strstr(path, "/api/ma/control") != NULL)
-            ? (struct timeval){.tv_sec = 5, .tv_usec = 0}
-            : (struct timeval){.tv_sec = 0, .tv_usec = 500000};
+    struct timeval timeout = {.tv_sec = 0, .tv_usec = 500000};
+    if (strstr(path, "/api/wifi/connect") != NULL)
+        timeout = (struct timeval){.tv_sec = 22, .tv_usec = 0};
+    else if (strstr(path, "/api/wifi/scan") != NULL)
+        timeout = (struct timeval){.tv_sec = 8, .tv_usec = 0};
+    else if (strstr(path, "/api/wifi/status") != NULL)
+        timeout = (struct timeval){.tv_sec = 2, .tv_usec = 0};
+    else if (strstr(path, "/api/ma/play") != NULL ||
+             strstr(path, "/api/ma/playlist") != NULL ||
+             strstr(path, "/api/ma/control") != NULL)
+        timeout = (struct timeval){.tv_sec = 5, .tv_usec = 0};
     (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
     struct sockaddr_in address = {.sin_family = AF_INET,
@@ -573,5 +579,142 @@ int xr_music_client_play_queue(const xr_music_track_t *tracks,
     if (written < 0 || (size_t)written >= sizeof(body) - used) return -1;
     char raw[2048] = {0};
     (void)simple_http("POST", "/api/voice", body, raw, sizeof(raw));
+    return response_from_http(raw, response, (size_t)response_capacity);
+}
+
+static int copy_json_signed_int(const char *json, const char *key, int *out)
+{
+    char needle[48];
+    if (snprintf(needle, sizeof(needle), "\"%s\":", key) >= (int)sizeof(needle))
+        return -1;
+    const char *cursor = strstr(json, needle);
+    if (!cursor) return -1;
+    cursor += strlen(needle);
+    while (*cursor == ' ' || *cursor == '\t' || *cursor == '\r' || *cursor == '\n')
+        cursor++;
+    char *end = NULL;
+    long v = strtol(cursor, &end, 10);
+    if (end == cursor) return -1;
+    *out = (int)v;
+    return 0;
+}
+
+static int json_bool_true(const char *json, const char *key)
+{
+    char pat1[64], pat2[64];
+    snprintf(pat1, sizeof(pat1), "\"%s\": true", key);
+    snprintf(pat2, sizeof(pat2), "\"%s\":true", key);
+    return (strstr(json, pat1) != NULL || strstr(json, pat2) != NULL) ? 1 : 0;
+}
+
+int xr_wifi_client_status(xr_wifi_status_t *status)
+{
+    if (!status) return -1;
+    memset(status, 0, sizeof(*status));
+    status->rssi = -100;
+    char raw[4096];
+    if (simple_http("GET", "/api/wifi/status", NULL, raw, sizeof(raw)) < 0)
+        return -1;
+    const char *body = strstr(raw, "\r\n\r\n");
+    if (!body) return -1;
+    body += 4;
+    if (!json_bool_true(body, "ok")) return -1;
+    status->available = json_bool_true(body, "available");
+    status->connected = json_bool_true(body, "connected");
+    (void)copy_json_string(body, "state", status->state, sizeof(status->state));
+    (void)copy_json_string(body, "ssid", status->ssid, sizeof(status->ssid));
+    (void)copy_json_string(body, "ip", status->ip, sizeof(status->ip));
+    (void)copy_json_signed_int(body, "rssi", &status->rssi);
+    return 0;
+}
+
+int xr_wifi_client_scan(xr_wifi_network_t *networks, unsigned long capacity,
+                        unsigned long *count, char *error,
+                        unsigned long error_capacity)
+{
+    if (!networks || !capacity || !count) return -1;
+    *count = 0;
+    if (error && error_capacity) error[0] = '\0';
+    char raw[16384];
+    if (simple_http("GET", "/api/wifi/scan", NULL, raw, sizeof(raw)) < 0)
+        return -1;
+    const char *body = strstr(raw, "\r\n\r\n");
+    if (!body) return -1;
+    body += 4;
+    if (!json_bool_true(body, "ok")) {
+        if (error && error_capacity)
+            (void)copy_json_string(body, "error", error, (size_t)error_capacity);
+        return -1;
+    }
+    const char *json = strstr(body, "\"networks\"");
+    if (!json) return -1;
+    json += strlen("\"networks\"");
+    while (*json == ' ' || *json == '\t' || *json == '\r' || *json == '\n') json++;
+    if (*json++ != ':') return -1;
+    while (*json == ' ' || *json == '\t' || *json == '\r' || *json == '\n') json++;
+    if (*json++ != '[') return -1;
+    while (*json) {
+        while (*json == ' ' || *json == '\t' || *json == '\r' || *json == '\n' || *json == ',') json++;
+        if (*json == ']') break;
+        const char *object = strchr(json, '{');
+        if (object != json) return -1;
+        const char *end = json_object_end(object);
+        if (!end) return -1;
+        if (*count == capacity) break;
+        size_t size = (size_t)(end - object + 1);
+        char item[512];
+        if (size >= sizeof(item)) return -1;
+        memcpy(item, object, size);
+        item[size] = '\0';
+        xr_wifi_network_t *net = &networks[(*count)++];
+        memset(net, 0, sizeof(*net));
+        net->rssi = -99;
+        if (copy_json_string(item, "ssid", net->ssid, sizeof(net->ssid)) < 0)
+            return -1;
+        (void)copy_json_signed_int(item, "rssi", &net->rssi);
+        net->secured = json_bool_true(item, "secured");
+        net->connected = json_bool_true(item, "connected");
+        json = end + 1;
+    }
+    return 0;
+}
+
+static int append_json_escaped(char *buf, size_t cap, size_t *used, const char *src)
+{
+    for (const unsigned char *p = (const unsigned char *)src; *p; ++p) {
+        if (*p == '"' || *p == '\\') {
+            if (*used + 2 >= cap) return -1;
+            buf[(*used)++] = '\\';
+            buf[(*used)++] = (char)*p;
+        } else if (*p < 0x20) {
+            return -1;
+        } else {
+            if (*used + 1 >= cap) return -1;
+            buf[(*used)++] = (char)*p;
+        }
+    }
+    buf[*used] = '\0';
+    return 0;
+}
+
+int xr_wifi_client_connect(const char *ssid, const char *password,
+                           char *response, unsigned long response_capacity)
+{
+    if (!ssid || !*ssid || !response || response_capacity < 2) return -1;
+    if (!password) password = "";
+    char body[512];
+    size_t used = (size_t)snprintf(body, sizeof(body), "{\"ssid\":\"");
+    if (append_json_escaped(body, sizeof(body), &used, ssid) < 0) return -1;
+    int mid = snprintf(body + used, sizeof(body) - used, "\",\"password\":\"");
+    if (mid < 0 || (size_t)mid >= sizeof(body) - used) return -1;
+    used += (size_t)mid;
+    if (append_json_escaped(body, sizeof(body), &used, password) < 0) return -1;
+    if (used + 3 > sizeof(body)) return -1;
+    body[used++] = '"';
+    body[used++] = '}';
+    body[used] = '\0';
+    char raw[2048] = {0};
+    if (simple_http("POST", "/api/wifi/connect", body, raw, sizeof(raw)) < 0)
+        return -1;
     return response_from_http(raw, response, (size_t)response_capacity);
 }
