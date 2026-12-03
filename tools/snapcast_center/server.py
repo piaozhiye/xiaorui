@@ -140,12 +140,12 @@ def _refresh_lan_public_url(server, preferred_ip=""):
         return
     parsed = urllib.parse.urlsplit(current_url)
     old_host = parsed.hostname or ""
-    if not old_host or old_host in ("127.0.0.1", "localhost", "::1"):
+    if not old_host:
         return
     new_ip = preferred_ip.strip() if isinstance(preferred_ip, str) else ""
     if not new_ip:
         ips = _current_global_ipv4s()
-        if not ips or old_host in ips:
+        if not ips or (old_host not in ("127.0.0.1", "localhost", "::1") and old_host in ips):
             return
         new_ip = ips[0]
     if not new_ip or new_ip == old_host:
