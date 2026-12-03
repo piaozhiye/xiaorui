@@ -1893,6 +1893,89 @@ class Handler(BaseHTTPRequestHandler):
         print("[music-ui] " + fmt % args)
 
 
+def _decode_png_bgr(data):
+    """Minimal pure-Python PNG decoder returning an (H, W, 3) uint8 BGR numpy array."""
+    import struct
+    import zlib
+    import numpy as np
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return None
+    pos = 8
+    width = height = bit_depth = color_type = 0
+    palette = None
+    idat = bytearray()
+    while pos + 8 <= len(data):
+        length, ctype = struct.unpack(">I4s", data[pos:pos + 8])
+        chunk = data[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if ctype == b"IHDR":
+            width, height, bit_depth, color_type = struct.unpack(">IIBB", chunk[:10])
+        elif ctype == b"PLTE":
+            palette = np.frombuffer(chunk, dtype=np.uint8).reshape(-1, 3)
+        elif ctype == b"IDAT":
+            idat.extend(chunk)
+        elif ctype == b"IEND":
+            break
+    if width <= 0 or height <= 0 or bit_depth not in (1, 8):
+        return None
+    raw = zlib.decompress(bytes(idat))
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type)
+    if channels is None:
+        return None
+    bpp = max(1, (channels * bit_depth + 7) // 8)
+    stride = (width * channels * bit_depth + 7) // 8
+    rows = np.zeros((height, stride), dtype=np.uint8)
+    idx = 0
+    for y in range(height):
+        flt = raw[idx]
+        idx += 1
+        row = np.frombuffer(raw[idx:idx + stride], dtype=np.uint8).copy()
+        idx += stride
+        prev = rows[y - 1] if y > 0 else np.zeros(stride, dtype=np.uint8)
+        if flt == 1:
+            for i in range(bpp, stride):
+                row[i] = (int(row[i]) + int(row[i - bpp])) & 0xFF
+        elif flt == 2:
+            row = ((row.astype(np.int16) + prev.astype(np.int16)) & 0xFF).astype(np.uint8)
+        elif flt == 3:
+            for i in range(stride):
+                a = int(row[i - bpp]) if i >= bpp else 0
+                row[i] = (int(row[i]) + ((a + int(prev[i])) >> 1)) & 0xFF
+        elif flt == 4:
+            for i in range(stride):
+                a = int(row[i - bpp]) if i >= bpp else 0
+                b = int(prev[i])
+                c = int(prev[i - bpp]) if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (int(row[i]) + pr) & 0xFF
+        rows[y] = row
+    if bit_depth == 1:
+        bits = np.unpackbits(rows, axis=1)[:, :width]
+        if color_type == 3 and palette is not None:
+            rgb = palette[bits]
+        else:
+            gray = (bits * 255).astype(np.uint8)
+            rgb = np.stack([gray, gray, gray], axis=-1)
+    elif color_type == 0:
+        rgb = np.stack([rows[:, :width]] * 3, axis=-1)
+    elif color_type == 2:
+        rgb = rows.reshape(height, width, 3)
+    elif color_type == 3 and palette is not None:
+        rgb = palette[rows[:, :width]]
+    elif color_type == 4:
+        g = rows.reshape(height, width, 2)[:, :, 0]
+        rgb = np.stack([g, g, g], axis=-1)
+    elif color_type == 6:
+        rgba = rows.reshape(height, width, 4)
+        alpha = rgba[:, :, 3:4].astype(np.uint16)
+        rgb = ((rgba[:, :, :3].astype(np.uint16) * alpha + 255 * (255 - alpha)) // 255).astype(np.uint8)
+    else:
+        return None
+    return np.ascontiguousarray(rgb[:, :, ::-1])
+
+
 def _save_qr_data_uri_to_bmp(image_data_uri, bmp_path="/tmp/xiaorui-ma-login-qr.bmp"):
     """Decode a data:image/...;base64,... QR image and render a crisp 280x280 BMP for LVGL."""
     if not isinstance(image_data_uri, str) or ";base64," not in image_data_uri:
@@ -1903,30 +1986,26 @@ def _save_qr_data_uri_to_bmp(image_data_uri, bmp_path="/tmp/xiaorui-ma-login-qr.
         img_bytes = base64.b64decode(raw_b64)
     except Exception:
         return ""
-    png_path = bmp_path + ".src.png"
     tmp_bmp = bmp_path + ".tmp.bmp"
     try:
-        with open(png_path, "wb") as f:
-            f.write(img_bytes)
-        ffmpeg = "/data/xiaorui/snapcast/ffmpeg-local/ffmpeg"
-        if not os.path.exists(ffmpeg):
-            ffmpeg = "ffmpeg"
-        proc = subprocess.run(
-            [ffmpeg, "-y", "-v", "error", "-i", png_path,
-             "-vf", "scale=280:280:flags=neighbor", "-pix_fmt", "bgr24", tmp_bmp],
-            timeout=8, capture_output=True,
-        )
-        if proc.returncode == 0 and os.path.exists(tmp_bmp):
-            os.replace(tmp_bmp, bmp_path)
-            return bmp_path
+        if img_bytes.startswith(b"\xff\xd8"):
+            bgr = MusicAssistantCatalog._decode_jpeg_bgr(img_bytes)
+        elif img_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            bgr = _decode_png_bgr(img_bytes)
+        else:
+            bgr = None
+        if bgr is None:
+            return ""
+        bmp_bytes = MusicAssistantCatalog._render_square_bmp_bytes(bgr, size=280)
+        with open(tmp_bmp, "wb") as f:
+            f.write(bmp_bytes)
+        os.replace(tmp_bmp, bmp_path)
+        return bmp_path
     except Exception:
-        pass
-    finally:
-        for p in (png_path, tmp_bmp):
-            try:
-                os.unlink(p)
-            except OSError:
-                pass
+        try:
+            os.unlink(tmp_bmp)
+        except OSError:
+            pass
     return ""
 
 

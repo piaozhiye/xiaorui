@@ -53,6 +53,9 @@ static lv_obj_t *ma_login_card;
 static lv_obj_t *ma_login_title_label;
 static lv_obj_t *ma_login_qr_canvas;
 static lv_obj_t *ma_login_status_label;
+static lv_obj_t *qq_wx_login_button;
+static lv_obj_t *qq_qq_login_button;
+static lv_obj_t *netease_login_button;
 static lv_color32_t ma_login_qr_pixels[MA_LOGIN_QR_SIZE * MA_LOGIN_QR_SIZE];
 static pthread_mutex_t ma_login_mutex = PTHREAD_MUTEX_INITIALIZER;
 static bool ma_login_active;
@@ -3518,21 +3521,21 @@ static void build_settings(lv_obj_t *screen) {
     diagnostics_toggle = button(details, "运行信息", 636, 312, 276,
                                 toggle_diagnostics, NULL);
     lv_obj_set_height(diagnostics_toggle, 72);
-    lv_obj_t *qq_wx_btn = button(details, "QQ音乐(微信)", 40, 400, 276,
-                                 open_qq_wx_login_clicked, NULL);
-    lv_obj_set_height(qq_wx_btn, 72);
-    lv_obj_set_style_bg_color(qq_wx_btn, lv_color_hex(0x1f4b3a), 0);
-    lv_obj_set_style_border_color(qq_wx_btn, lv_color_hex(0x52c48c), 0);
-    lv_obj_t *qq_qq_btn = button(details, "QQ音乐(QQ)", 338, 400, 276,
-                                 open_qq_qq_login_clicked, NULL);
-    lv_obj_set_height(qq_qq_btn, 72);
-    lv_obj_set_style_bg_color(qq_qq_btn, lv_color_hex(0x1f3d58), 0);
-    lv_obj_set_style_border_color(qq_qq_btn, lv_color_hex(0x69b4f0), 0);
-    lv_obj_t *ncm_btn = button(details, "网易云音乐", 636, 400, 276,
-                               open_netease_login_clicked, NULL);
-    lv_obj_set_height(ncm_btn, 72);
-    lv_obj_set_style_bg_color(ncm_btn, lv_color_hex(0x52252a), 0);
-    lv_obj_set_style_border_color(ncm_btn, lv_color_hex(0xe57373), 0);
+    qq_wx_login_button = button(details, "QQ音乐(微信)", 40, 400, 276,
+                                open_qq_wx_login_clicked, NULL);
+    lv_obj_set_height(qq_wx_login_button, 72);
+    lv_obj_set_style_bg_color(qq_wx_login_button, lv_color_hex(0x1f4b3a), 0);
+    lv_obj_set_style_border_color(qq_wx_login_button, lv_color_hex(0x52c48c), 0);
+    qq_qq_login_button = button(details, "QQ音乐(QQ)", 338, 400, 276,
+                                open_qq_qq_login_clicked, NULL);
+    lv_obj_set_height(qq_qq_login_button, 72);
+    lv_obj_set_style_bg_color(qq_qq_login_button, lv_color_hex(0x1f3d58), 0);
+    lv_obj_set_style_border_color(qq_qq_login_button, lv_color_hex(0x69b4f0), 0);
+    netease_login_button = button(details, "网易云音乐", 636, 400, 276,
+                                  open_netease_login_clicked, NULL);
+    lv_obj_set_height(netease_login_button, 72);
+    lv_obj_set_style_bg_color(netease_login_button, lv_color_hex(0x52252a), 0);
+    lv_obj_set_style_border_color(netease_login_button, lv_color_hex(0xe57373), 0);
     memory_caption = label(details, "界面内存", 40, 394, 280, body_font.font, 0x8ca5aa);
     memory_label = label(details, "--", 320, 394, 560, body_font.font, 0x82c6b0);
     /* 将技术指标收在可选详情中，普通使用时设置页只显示服务状态。 */
@@ -5104,57 +5107,69 @@ static void apply_layout(void) {
         lv_obj_set_pos(settings_heading_label, 40, 12);
         lv_obj_set_pos(settings_subtitle_label, 520, 38);
 
-        /* Left Top: Sound card (402px tall -> 92..494) */
+        /* Left Top: Sound card (368px tall -> 92..460) */
         lv_obj_set_pos(settings_sound_card, 40, 92);
-        lv_obj_set_size(settings_sound_card, set_col_w, 402);
+        lv_obj_set_size(settings_sound_card, set_col_w, 368);
 
-        lv_obj_set_pos(settings_master_section, 20, 68);
-        lv_obj_set_size(settings_master_section, sec_w, 154);
-        lv_obj_set_pos(volume_label, sec_w - 360, 12);
+        lv_obj_set_pos(settings_master_section, 20, 62);
+        lv_obj_set_size(settings_master_section, sec_w, 142);
+        lv_obj_set_pos(volume_label, sec_w - 360, 10);
         lv_obj_set_width(volume_label, 336);
         lv_obj_set_style_text_align(volume_label, LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_set_pos(volume_slider, 28, 100);
+        lv_obj_set_pos(volume_slider, 28, 92);
         lv_obj_set_size(volume_slider, slider_w, 18);
-        lv_obj_set_pos(settings_master_min_label, 28, 122);
-        lv_obj_set_pos(settings_master_mid_label, 28 + slider_w / 2 - 20, 122);
-        lv_obj_set_pos(settings_master_max_label, sec_w - 76, 122);
+        lv_obj_set_pos(settings_master_min_label, 28, 114);
+        lv_obj_set_pos(settings_master_mid_label, 28 + slider_w / 2 - 20, 114);
+        lv_obj_set_pos(settings_master_max_label, sec_w - 76, 114);
 
-        lv_obj_set_pos(settings_voice_section, 20, 234);
-        lv_obj_set_size(settings_voice_section, sec_w, 154);
-        lv_obj_set_pos(tts_volume_label, sec_w - 360, 12);
+        lv_obj_set_pos(settings_voice_section, 20, 214);
+        lv_obj_set_size(settings_voice_section, sec_w, 142);
+        lv_obj_set_pos(tts_volume_label, sec_w - 360, 10);
         lv_obj_set_width(tts_volume_label, 336);
         lv_obj_set_style_text_align(tts_volume_label, LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_set_pos(tts_volume_slider, 28, 100);
+        lv_obj_set_pos(tts_volume_slider, 28, 92);
         lv_obj_set_size(tts_volume_slider, slider_w, 18);
-        lv_obj_set_pos(settings_voice_min_label, 28, 122);
-        lv_obj_set_pos(settings_voice_mid_label, 28 + slider_w / 2 - 20, 122);
-        lv_obj_set_pos(settings_voice_max_label, sec_w - 76, 122);
+        lv_obj_set_pos(settings_voice_min_label, 28, 114);
+        lv_obj_set_pos(settings_voice_mid_label, 28 + slider_w / 2 - 20, 114);
+        lv_obj_set_pos(settings_voice_max_label, sec_w - 76, 114);
 
-        /* Left Middle: Device card (328px tall -> 514..842) */
-        lv_obj_set_pos(settings_device_card, 40, 514);
-        lv_obj_set_size(settings_device_card, set_col_w, 328);
-        lv_obj_set_pos(settings_dev_title, 36, 20);
-        lv_obj_set_pos(settings_dev_net_cap, 36, 78);
-        lv_obj_set_pos(settings_network_status, 240, 78);
-        lv_obj_set_pos(settings_dev_svc_cap, 36, 130);
-        lv_obj_set_pos(service_label, 240, 130);
-        lv_obj_set_pos(settings_dev_state_cap, 36, 182);
-        lv_obj_set_pos(detail_volume, 240, 182);
+        /* Left Middle: Device card (372px tall -> 476..848) */
+        lv_obj_set_pos(settings_device_card, 40, 476);
+        lv_obj_set_size(settings_device_card, set_col_w, 372);
+        lv_obj_set_pos(settings_dev_title, 36, 18);
+        lv_obj_set_pos(settings_dev_net_cap, 36, 70);
+        lv_obj_set_pos(settings_network_status, 240, 70);
+        lv_obj_set_pos(settings_dev_svc_cap, 36, 116);
+        lv_obj_set_pos(service_label, 240, 116);
+        lv_obj_set_pos(settings_dev_state_cap, 36, 162);
+        lv_obj_set_pos(detail_volume, 240, 162);
         {
             int btn_gap = 18;
             int btn_w = (set_col_w - 72 - btn_gap * 2) / 3;
             if (wifi_settings_button) {
-                lv_obj_set_pos(wifi_settings_button, 36, 240);
-                lv_obj_set_size(wifi_settings_button, btn_w, 64);
+                lv_obj_set_pos(wifi_settings_button, 36, 214);
+                lv_obj_set_size(wifi_settings_button, btn_w, 60);
             }
             if (orientation_toggle) {
-                lv_obj_set_pos(orientation_toggle, 36 + btn_w + btn_gap, 240);
-                lv_obj_set_size(orientation_toggle, btn_w, 64);
+                lv_obj_set_pos(orientation_toggle, 36 + btn_w + btn_gap, 214);
+                lv_obj_set_size(orientation_toggle, btn_w, 60);
                 lv_obj_t *cap = lv_obj_get_child(orientation_toggle, 0);
                 if (cap) lv_label_set_text(cap, "切换竖屏");
             }
-            lv_obj_set_pos(diagnostics_toggle, 36 + (btn_w + btn_gap) * 2, 240);
-            lv_obj_set_size(diagnostics_toggle, btn_w, 64);
+            lv_obj_set_pos(diagnostics_toggle, 36 + (btn_w + btn_gap) * 2, 214);
+            lv_obj_set_size(diagnostics_toggle, btn_w, 60);
+            if (qq_wx_login_button) {
+                lv_obj_set_pos(qq_wx_login_button, 36, 288);
+                lv_obj_set_size(qq_wx_login_button, btn_w, 60);
+            }
+            if (qq_qq_login_button) {
+                lv_obj_set_pos(qq_qq_login_button, 36 + btn_w + btn_gap, 288);
+                lv_obj_set_size(qq_qq_login_button, btn_w, 60);
+            }
+            if (netease_login_button) {
+                lv_obj_set_pos(netease_login_button, 36 + (btn_w + btn_gap) * 2, 288);
+                lv_obj_set_size(netease_login_button, btn_w, 60);
+            }
         }
 
         /* Left Bottom: Exit button (862..934 -> fits inside 984px!) */
