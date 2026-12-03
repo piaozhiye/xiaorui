@@ -439,8 +439,11 @@ class MusicAssistantCatalog:
                 return {"ok": False, "error": str(exc)}
         return client.play_media(conn, media)
 
-    def control(self, action, volume=None):
+    def control(self, action, volume=None, position_seconds=None):
         client, conn = self._client()
+        if position_seconds is not None:
+            return client.control(conn, action, volume=volume,
+                                  position_seconds=position_seconds)
         return client.control(conn, action, volume=volume)
 
     @staticmethod
@@ -671,5 +674,7 @@ class MusicAssistantCatalog:
             "duration_seconds": result.get("duration_seconds"),
             "index": result.get("index", 0),
             "queue_size": result.get("queue_size", 0),
+            "shuffle_enabled": bool(result.get("shuffle_enabled", False)),
+            "repeat_mode": str(result.get("repeat_mode") or "off").lower(),
             "error": result.get("error"),
         }}

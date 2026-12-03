@@ -33,6 +33,8 @@ typedef struct {
     int has_duration;
     int queue_index;
     int queue_size;
+    int shuffle_enabled;
+    char repeat_mode[16];
 } xr_music_status_t;
 
 int xr_music_client_request(const char *action, int value, char *response,
@@ -42,14 +44,28 @@ int xr_music_client_library(xr_music_track_t *tracks, unsigned long capacity,
 int xr_music_client_ma_library(xr_music_track_t *tracks, unsigned long capacity,
                                unsigned long *count, char *error,
                                unsigned long error_capacity);
+int xr_music_client_ma_library_page(int page, xr_music_track_t *tracks,
+                                    unsigned long capacity, unsigned long *count,
+                                    int *has_more, char *error,
+                                    unsigned long error_capacity);
 int xr_music_client_ma_playlists(xr_music_track_t *playlists, unsigned long capacity,
                                  unsigned long *count, char *error,
                                  unsigned long error_capacity);
+int xr_music_client_ma_playlists_page(int page, xr_music_track_t *playlists,
+                                      unsigned long capacity, unsigned long *count,
+                                      int *has_more, char *error,
+                                      unsigned long error_capacity);
 int xr_music_client_ma_playlist_tracks(const char *playlist_uri,
                                        xr_music_track_t *tracks,
                                        unsigned long capacity,
                                        unsigned long *count, char *error,
                                        unsigned long error_capacity);
+int xr_music_client_ma_playlist_tracks_page(const char *playlist_uri, int page,
+                                            xr_music_track_t *tracks,
+                                            unsigned long capacity,
+                                            unsigned long *count, int *has_more,
+                                            char *error,
+                                            unsigned long error_capacity);
 int xr_music_client_ma_play(const char *uri, char *response,
                             unsigned long response_capacity);
 int xr_music_client_ma_request(const char *action, int value, char *response,

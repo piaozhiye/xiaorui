@@ -152,6 +152,14 @@ static lv_obj_t *music_volume_slider;
 static lv_obj_t *music_previous_button;
 static lv_obj_t *music_next_button;
 static lv_obj_t *music_toggle_button;
+static lv_obj_t *music_shuffle_button;
+static lv_obj_t *music_repeat_button;
+static bool music_ma_shuffle_enabled;
+static char music_ma_repeat_mode[16] = "off";
+static char music_last_cover_title[XR_MUSIC_TEXT_CAP];
+static uint64_t music_cover_dimmed_at_ms;
+static int music_library_page_num = 0;
+static int music_library_has_more = 0;
 static lv_obj_t *music_library_return_button;
 #define XR_MUSIC_VIS_BARS 64
 static lv_obj_t *music_visualizer_bars[XR_MUSIC_VIS_BARS];
@@ -226,6 +234,8 @@ static lv_obj_t *standby_date_label;
 static lv_obj_t *standby_divider;
 static lv_obj_t *standby_media_label;
 static lv_obj_t *standby_hint_label;
+static lv_obj_t *standby_night_btn;
+static int standby_night_override = -1; /* -1=自动(22:00-07:00), 0=日间, 1=夜间 */
 static lv_ft_info_t standby_clock_font;
 static bool standby_visible;
 static uint64_t last_activity_ms;
@@ -642,7 +652,7 @@ static void set_music_timeline(const xr_music_status_t *status) {
             lv_slider_set_value(music_progress_bar, value, LV_ANIM_OFF);
         if (music_seek_is_busy()) {
             lv_obj_add_state(music_progress_bar, LV_STATE_DISABLED);
-        } else if (!music_current_ma && status->has_duration && status->duration_seconds > 0.0 &&
+        } else if (status->has_duration && status->duration_seconds > 0.0 &&
             (strcmp(status->state, "playing") == 0 ||
              strcmp(status->state, "paused") == 0))
             lv_obj_clear_state(music_progress_bar, LV_STATE_DISABLED);
@@ -679,8 +689,62 @@ static void set_music_timeline(const xr_music_status_t *status) {
     }
 }
 
+static void update_music_mode_buttons(void) {
+    if (music_shuffle_button) {
+        if (!music_current_ma) {
+            lv_obj_add_flag(music_shuffle_button, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_clear_flag(music_shuffle_button, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_bg_color(music_shuffle_button,
+                lv_color_hex(music_ma_shuffle_enabled ? 0x244c54 : 0x1a2636), 0);
+            lv_obj_set_style_border_color(music_shuffle_button,
+                lv_color_hex(music_ma_shuffle_enabled ? 0x69d4c2 : 0x33475c), 0);
+            lv_obj_t *lbl = lv_obj_get_child(music_shuffle_button, 0);
+            if (lbl) {
+                lv_label_set_text(lbl, music_ma_shuffle_enabled ? "随机 开" : "随机");
+                lv_obj_set_style_text_color(lbl,
+                    lv_color_hex(music_ma_shuffle_enabled ? 0x8fe3c3 : 0xa5b7c2), 0);
+            }
+        }
+    }
+    if (music_repeat_button) {
+        if (!music_current_ma) {
+            lv_obj_add_flag(music_repeat_button, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_clear_flag(music_repeat_button, LV_OBJ_FLAG_HIDDEN);
+            bool is_one = strcmp(music_ma_repeat_mode, "one") == 0;
+            bool is_all = strcmp(music_ma_repeat_mode, "all") == 0;
+            bool active = is_one || is_all;
+            lv_obj_set_style_bg_color(music_repeat_button,
+                lv_color_hex(is_one ? 0x483824 : (is_all ? 0x244c54 : 0x1a2636)), 0);
+            lv_obj_set_style_border_color(music_repeat_button,
+                lv_color_hex(is_one ? 0xf0b36f : (is_all ? 0x69d4c2 : 0x33475c)), 0);
+            lv_obj_t *lbl = lv_obj_get_child(music_repeat_button, 0);
+            if (lbl) {
+                lv_label_set_text(lbl, is_one ? "单曲" : (is_all ? "循环" : "顺序"));
+                lv_obj_set_style_text_color(lbl,
+                    lv_color_hex(active ? (is_one ? 0xffd08a : 0x8fe3c3) : 0xa5b7c2), 0);
+            }
+        }
+    }
+}
+
 static void apply_music_status_to_ui(const xr_music_status_t *status) {
     if (!status) return;
+    if (music_current_ma) {
+        music_ma_shuffle_enabled = status->shuffle_enabled != 0;
+        snprintf(music_ma_repeat_mode, sizeof(music_ma_repeat_mode), "%s",
+                 status->repeat_mode[0] ? status->repeat_mode : "off");
+    }
+    update_music_mode_buttons();
+    if (music_current_ma && status->title[0] &&
+        strcmp(status->title, music_last_cover_title) != 0) {
+        snprintf(music_last_cover_title, sizeof(music_last_cover_title), "%s", status->title);
+        if (music_player_art) {
+            lv_obj_set_style_opa(music_player_art, LV_OPA_50, 0);
+            music_cover_dimmed_at_ms = monotonic_ms();
+        }
+    }
     char response[XR_MUSIC_TEXT_CAP];
     const char *state_text = strcmp(status->state, "paused") == 0 ? "已暂停" :
         strcmp(status->state, "starting") == 0 ? "正在启动" :
@@ -1102,7 +1166,7 @@ static void refresh_dynamic_music_cover(uint64_t now_ms) {
     static uint64_t last_check_ms = 0;
     static time_t last_mtime = 0;
     static off_t last_size = 0;
-    if (demo || now_ms - last_check_ms < 2000)
+    if (demo || now_ms - last_check_ms < (music_visible ? 600ULL : 2000ULL))
         return;
     last_check_ms = now_ms;
     const char *path = getenv("XR_UI_DYNAMIC_COVER_FILE");
@@ -1110,17 +1174,25 @@ static void refresh_dynamic_music_cover(uint64_t now_ms) {
     struct stat st;
     if (stat(path, &st) != 0 || st.st_size <= 54)
         return;
-    if (st.st_mtime == last_mtime && st.st_size == last_size)
+    if (st.st_mtime == last_mtime && st.st_size == last_size) {
+        if (music_cover_dimmed_at_ms && now_ms - music_cover_dimmed_at_ms >= 2500ULL) {
+            music_cover_dimmed_at_ms = 0;
+            if (music_player_art)
+                lv_obj_set_style_opa(music_player_art, LV_OPA_COVER, 0);
+        }
         return;
+    }
     if (!load_music_cover_from_path(path, music_art_large, 956, 620))
         return;
     last_mtime = st.st_mtime;
     last_size = st.st_size;
     music_art_loaded = true;
+    music_cover_dimmed_at_ms = 0;
     make_music_cover_thumbnail();
     if (music_player_art) {
         lv_canvas_set_buffer(music_player_art, music_art_large, 956, 620,
                              LV_IMG_CF_TRUE_COLOR_ALPHA);
+        lv_obj_set_style_opa(music_player_art, LV_OPA_COVER, 0);
         lv_obj_invalidate(music_player_art);
     }
     if (music_home_art) {
@@ -1594,12 +1666,65 @@ static void open_ma_playlist_row_clicked(lv_event_t *event) {
     char name_copy[XR_MUSIC_TEXT_CAP];
     snprintf(uri_copy, sizeof(uri_copy), "%s", pl->id);
     snprintf(name_copy, sizeof(name_copy), "%s", pl->title);
+    music_library_page_num = 0;
     load_ma_playlist_tracks_view(uri_copy, name_copy);
 }
 
 static void back_to_ma_playlists_clicked(lv_event_t *event) {
     (void)event;
+    music_library_page_num = 0;
     load_ma_playlists_view();
+}
+
+static void music_page_prev_clicked(lv_event_t *event) {
+    (void)event;
+    if (music_library_page_num <= 0) return;
+    music_library_page_num--;
+    open_music_library(NULL);
+    if (music_library_list)
+        lv_obj_scroll_to_y(music_library_list, 0, LV_ANIM_OFF);
+}
+
+static void music_page_next_clicked(lv_event_t *event) {
+    (void)event;
+    if (!music_library_has_more) return;
+    music_library_page_num++;
+    open_music_library(NULL);
+    if (music_library_list)
+        lv_obj_scroll_to_y(music_library_list, 0, LV_ANIM_OFF);
+}
+
+static void append_music_pagination_bar(int y) {
+    if (!music_library_list || !music_library_ma) return;
+    if (music_library_page_num == 0 && !music_library_has_more) return;
+    int list_w = (int)lv_obj_get_style_width(music_library_list, LV_PART_MAIN);
+    if (list_w < 600) list_w = 972;
+    int bar_w = list_w - 16;
+    lv_obj_t *bar = panel(music_library_list, 0, y + 6, bar_w, 72, 0x162230, 20);
+    lv_obj_set_style_border_width(bar, 1, 0);
+    lv_obj_set_style_border_color(bar, lv_color_hex(0x2c4054), 0);
+
+    lv_obj_t *prev = button(bar, "← 上一页", 14, 10, 168,
+                            music_page_prev_clicked, NULL);
+    lv_obj_set_height(prev, 52);
+    lv_obj_set_style_radius(prev, 18, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(prev, 0), body_font.font, 0);
+    if (music_library_page_num <= 0)
+        lv_obj_add_state(prev, LV_STATE_DISABLED);
+
+    char page_text[32];
+    snprintf(page_text, sizeof(page_text), "第 %d 页", music_library_page_num + 1);
+    lv_obj_t *pg_lbl = label(bar, page_text, 200, 19, bar_w - 400,
+                             body_font.font, 0xc7d5dd);
+    lv_obj_set_style_text_align(pg_lbl, LV_TEXT_ALIGN_CENTER, 0);
+
+    lv_obj_t *next = button(bar, "下一页 →", bar_w - 182, 10, 168,
+                            music_page_next_clicked, NULL);
+    lv_obj_set_height(next, 52);
+    lv_obj_set_style_radius(next, 18, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(next, 0), body_font.font, 0);
+    if (!music_library_has_more)
+        lv_obj_add_state(next, LV_STATE_DISABLED);
 }
 
 static lv_obj_t *build_music_playlist_row(unsigned long index) {
@@ -1698,29 +1823,35 @@ static void load_ma_playlists_view(void) {
     ma_active_playlist_uri[0] = '\0';
     ma_active_playlist_name[0] = '\0';
     unsigned long count = 0;
+    int has_more = 0;
     char err[XR_MUSIC_TEXT_CAP] = {0};
-    int rc = xr_music_client_ma_playlists(music_tracks, XR_MUSIC_LIBRARY_CAP, &count,
-                                          err, sizeof(err));
+    int rc = xr_music_client_ma_playlists_page(music_library_page_num,
+                                               music_tracks, XR_MUSIC_LIBRARY_CAP,
+                                               &count, &has_more, err, sizeof(err));
     clear_music_track_widgets();
     lv_obj_clean(music_library_list);
     if (rc == 0) {
         music_track_count = count;
+        music_library_has_more = has_more;
         if (count == 0) {
             lv_label_set_text(music_library_hint, "MA 歌单 · 暂无歌单");
             lv_label_set_text(music_empty_title, "Music Assistant 暂无歌单");
             lv_label_set_text(music_empty_detail, "在 Music Assistant 中同步 QQ 音乐或网易云歌单后刷新。");
             lv_obj_clear_flag(music_empty_card, LV_OBJ_FLAG_HIDDEN);
         } else {
-            char summary[96];
+            char summary[160];
             snprintf(summary, sizeof(summary),
-                     "MA 歌单 · 共 %lu 个歌单 · 点歌单看曲目，点播放直接顺播", count);
+                     "MA 歌单 · 第 %d 页（%lu 个） · 点歌单看曲目，点播放直接顺播",
+                     music_library_page_num + 1, count);
             lv_label_set_text(music_library_hint, summary);
             lv_obj_add_flag(music_empty_card, LV_OBJ_FLAG_HIDDEN);
             for (unsigned long i = 0; i < count; ++i)
                 build_music_playlist_row(i);
+            append_music_pagination_bar((int)(count * 128));
         }
     } else {
         music_track_count = 0;
+        music_library_has_more = 0;
         lv_label_set_text(music_library_hint, err[0] ? err : "读取 MA 歌单失败");
         lv_label_set_text(music_empty_title, "暂时无法读取歌单");
         lv_label_set_text(music_empty_detail, err[0] ? err : "请检查 Music Assistant 服务连接后重试。");
@@ -1735,18 +1866,21 @@ static void load_ma_playlist_tracks_view(const char *uri, const char *name) {
     snprintf(ma_active_playlist_name, sizeof(ma_active_playlist_name), "%s",
              (name && *name) ? name : "歌单");
     unsigned long count = 0;
+    int has_more = 0;
     char err[XR_MUSIC_TEXT_CAP] = {0};
-    int rc = xr_music_client_ma_playlist_tracks(ma_active_playlist_uri,
-                                                music_tracks, XR_MUSIC_LIBRARY_CAP,
-                                                &count, err, sizeof(err));
+    int rc = xr_music_client_ma_playlist_tracks_page(ma_active_playlist_uri,
+                                                     music_library_page_num,
+                                                     music_tracks, XR_MUSIC_LIBRARY_CAP,
+                                                     &count, &has_more, err, sizeof(err));
     clear_music_track_widgets();
     lv_obj_clean(music_library_list);
     if (rc == 0) {
         music_track_count = count;
+        music_library_has_more = has_more;
         char summary[XR_MUSIC_TEXT_CAP + 128];
         snprintf(summary, sizeof(summary),
-                 "歌单「%s」 · 已加载 %lu 首 · 点击任意曲目自动顺播",
-                 ma_active_playlist_name, count);
+                 "歌单「%s」 · 第 %d 页（%lu 首） · 点击任意曲目自动顺播",
+                 ma_active_playlist_name, music_library_page_num + 1, count);
         lv_label_set_text(music_library_hint, summary);
         lv_obj_add_flag(music_empty_card, LV_OBJ_FLAG_HIDDEN);
         rebuild_filtered_music_rows();
@@ -1757,6 +1891,7 @@ static void load_ma_playlist_tracks_view(const char *uri, const char *name) {
         }
     } else {
         music_track_count = 0;
+        music_library_has_more = 0;
         lv_label_set_text(music_library_hint, err[0] ? err : "读取歌单曲目失败");
         lv_label_set_text(music_empty_title, "暂时无法读取歌单曲目");
         lv_label_set_text(music_empty_detail, err[0] ? err : "请返回歌单列表重试。");
@@ -1769,6 +1904,7 @@ static void select_music_source_filter(lv_event_t *event) {
     if (filter < 0 || filter > 4) filter = 0;
     int prev_playlist_view = ma_playlist_view;
     music_library_source_filter = filter;
+    music_library_page_num = 0;
     update_music_filter_pills();
     if (filter == 1) {
         load_ma_playlists_view();
@@ -1853,6 +1989,7 @@ static void rebuild_filtered_music_rows(void) {
         lv_obj_clear_flag(music_empty_card, LV_OBJ_FLAG_HIDDEN);
     } else if (shown > 0) {
         lv_obj_add_flag(music_empty_card, LV_OBJ_FLAG_HIDDEN);
+        append_music_pagination_bar(y_offset + (int)(shown * 128));
     }
 }
 
@@ -1892,10 +2029,13 @@ static void open_music_library(lv_event_t *event) {
         return;
     }
     ma_playlist_view = 0;
+    int has_more = 0;
     int library_result = music_library_ma
-        ? xr_music_client_ma_library(music_tracks, XR_MUSIC_LIBRARY_CAP, &count,
-                                     ma_library_error, sizeof(ma_library_error))
+        ? xr_music_client_ma_library_page(music_library_page_num, music_tracks,
+                                          XR_MUSIC_LIBRARY_CAP, &count, &has_more,
+                                          ma_library_error, sizeof(ma_library_error))
         : xr_music_client_library(music_tracks, XR_MUSIC_LIBRARY_CAP, &count);
+    music_library_has_more = music_library_ma ? has_more : 0;
     if (library_result == 0 && count == 0 && !music_library_ma && !music_library_user_selected) {
         unsigned long ma_count = 0;
         char fallback_err[XR_MUSIC_TEXT_CAP] = {0};
@@ -2110,6 +2250,35 @@ static void toggle_diagnostics(lv_event_t *event) {
 static void music_previous(lv_event_t *event) { (void)event; music_action("previous", 0); }
 static void music_next(lv_event_t *event) { (void)event; music_action("next", 0); }
 
+static void music_shuffle_clicked(lv_event_t *event) {
+    (void)event;
+    if (!music_current_ma || music_seek_is_busy()) return;
+    char response[XR_MUSIC_TEXT_CAP] = {0};
+    if (xr_music_client_ma_request("shuffle_toggle", 0, response, sizeof(response)) == 0) {
+        music_ma_shuffle_enabled = !music_ma_shuffle_enabled;
+        update_music_mode_buttons();
+        if (music_status_label && response[0])
+            lv_label_set_text(music_status_label, response);
+    }
+}
+
+static void music_repeat_clicked(lv_event_t *event) {
+    (void)event;
+    if (!music_current_ma || music_seek_is_busy()) return;
+    char response[XR_MUSIC_TEXT_CAP] = {0};
+    if (xr_music_client_ma_request("repeat_cycle", 0, response, sizeof(response)) == 0) {
+        if (strcmp(music_ma_repeat_mode, "off") == 0)
+            snprintf(music_ma_repeat_mode, sizeof(music_ma_repeat_mode), "all");
+        else if (strcmp(music_ma_repeat_mode, "all") == 0)
+            snprintf(music_ma_repeat_mode, sizeof(music_ma_repeat_mode), "one");
+        else
+            snprintf(music_ma_repeat_mode, sizeof(music_ma_repeat_mode), "off");
+        update_music_mode_buttons();
+        if (music_status_label && response[0])
+            lv_label_set_text(music_status_label, response);
+    }
+}
+
 static void music_toggle(lv_event_t *event) {
     (void)event;
     if (strstr(current_music_status, "已暂停"))
@@ -2146,15 +2315,19 @@ static int music_seek_target_seconds(double duration, int slider_value) {
 
 typedef struct {
     int target;
+    bool is_ma;
 } music_seek_job_t;
 
 static void *music_seek_worker(void *argument) {
     music_seek_job_t *job = argument;
     char response[XR_MUSIC_TEXT_CAP] = {0};
-    int result = xr_music_client_request("seek", job->target, response,
-                                         sizeof(response));
+    int result = job->is_ma
+        ? xr_music_client_ma_request("seek", job->target, response, sizeof(response))
+        : xr_music_client_request("seek", job->target, response, sizeof(response));
     xr_music_status_t status = {0};
-    bool has_status = xr_music_client_status(&status) == 0;
+    bool has_status = job->is_ma
+        ? (xr_music_client_ma_status(&status) == 0)
+        : (xr_music_client_status(&status) == 0);
     pthread_mutex_lock(&music_seek_mutex);
     music_seek_result = result;
     music_seek_has_status = has_status;
@@ -2171,6 +2344,7 @@ static int music_seek_start_async(int target) {
     music_seek_job_t *job = malloc(sizeof(*job));
     if (!job) return -1;
     job->target = target;
+    job->is_ma = music_current_ma;
     pthread_mutex_lock(&music_seek_mutex);
     if (music_seek_pending) {
         pthread_mutex_unlock(&music_seek_mutex);
@@ -3255,6 +3429,21 @@ static void build_music_page(lv_obj_t *screen) {
     music_next_icon = create_transport_icon(music_next_button,
         music_next_icon_pixels, 58, 15);
     update_music_transport_icons();
+
+    music_shuffle_button = button(music_page, "随机", 44, 1262, 128,
+                                  music_shuffle_clicked, NULL);
+    lv_obj_set_height(music_shuffle_button, 56);
+    lv_obj_set_style_radius(music_shuffle_button, 22, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(music_shuffle_button, 0), body_font.font, 0);
+    lv_obj_add_flag(music_shuffle_button, LV_OBJ_FLAG_HIDDEN);
+
+    music_repeat_button = button(music_page, "顺序", 908, 1262, 128,
+                                 music_repeat_clicked, NULL);
+    lv_obj_set_height(music_repeat_button, 56);
+    lv_obj_set_style_radius(music_repeat_button, 22, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(music_repeat_button, 0), body_font.font, 0);
+    lv_obj_add_flag(music_repeat_button, LV_OBJ_FLAG_HIDDEN);
+    update_music_mode_buttons();
     lv_obj_t *output_card = panel(music_page, 38, 1430, 1004, 108,
                                   0x202a3d, 28);
     music_output_card = output_card;
@@ -3483,6 +3672,46 @@ static void layout_standby(void) {
     lv_obj_set_width(standby_media_label, W - 160);
     lv_obj_set_pos(standby_hint_label, 40, H - 88);
     lv_obj_set_width(standby_hint_label, W - 80);
+    if (standby_night_btn) {
+        lv_obj_set_pos(standby_night_btn, W - 176, 36);
+        lv_obj_set_size(standby_night_btn, 140, 52);
+    }
+}
+
+static bool standby_is_night_mode(int hour) {
+    if (standby_night_override >= 0)
+        return standby_night_override != 0;
+    return hour >= 22 || hour < 7;
+}
+
+static void apply_standby_palette(bool night) {
+    if (!standby_overlay) return;
+    lv_obj_set_style_bg_color(standby_overlay, lv_color_hex(night ? 0x020408 : 0x070c14), 0);
+    lv_obj_set_style_bg_grad_color(standby_overlay, lv_color_hex(night ? 0x050910 : 0x0f1928), 0);
+    lv_obj_set_style_text_color(standby_clock_label, lv_color_hex(night ? 0x7d6c56 : 0xf4f2eb), 0);
+    lv_obj_set_style_text_color(standby_date_label, lv_color_hex(night ? 0x4b6360 : 0x8fe3c3), 0);
+    lv_obj_set_style_bg_color(standby_divider, lv_color_hex(night ? 0x22363d : 0x3b6e78), 0);
+    lv_obj_set_style_text_color(standby_media_label, lv_color_hex(night ? 0x52616a : 0xc7d5dd), 0);
+    lv_obj_set_style_text_color(standby_hint_label, lv_color_hex(night ? 0x2f3c45 : 0x5c7280), 0);
+    if (standby_night_btn) {
+        lv_obj_set_style_bg_color(standby_night_btn, lv_color_hex(night ? 0x101722 : 0x182536), 0);
+        lv_obj_set_style_border_color(standby_night_btn, lv_color_hex(night ? 0x3b3528 : 0x33475c), 0);
+        lv_obj_t *lbl = lv_obj_get_child(standby_night_btn, 0);
+        if (lbl) {
+            lv_label_set_text(lbl, night ? "🌙 夜间" : "☀ 正常");
+            lv_obj_set_style_text_color(lbl, lv_color_hex(night ? 0x9c886b : 0x9db4bd), 0);
+        }
+    }
+}
+
+static void toggle_standby_night(lv_event_t *event) {
+    lv_event_stop_bubbling(event);
+    time_t now = time(NULL);
+    struct tm local;
+    int hour = localtime_r(&now, &local) ? local.tm_hour : 12;
+    bool next = !standby_is_night_mode(hour);
+    standby_night_override = next ? 1 : 0;
+    apply_standby_palette(next);
 }
 
 static void refresh_standby(void) {
@@ -3500,6 +3729,7 @@ static void refresh_standby(void) {
         snprintf(dt, sizeof(dt), "%d月%d日  星期%s",
                  local.tm_mon + 1, local.tm_mday, weekdays[local.tm_wday]);
         lv_label_set_text(standby_date_label, dt);
+        apply_standby_palette(standby_is_night_mode(local.tm_hour));
     }
     const char *media = (home_playing_title &&
                          strcmp(lv_label_get_text(home_playing_title), "还没有选择歌曲") != 0)
@@ -3560,6 +3790,11 @@ static void build_standby_overlay(lv_obj_t *screen) {
     standby_hint_label = label(standby_overlay, "轻点屏幕返回主界面", 40, 980, 1000,
                                tag_font, 0x5c7280);
     lv_obj_set_style_text_align(standby_hint_label, LV_TEXT_ALIGN_CENTER, 0);
+    standby_night_btn = button(standby_overlay, "☀ 正常", 0, 36, 140,
+                               toggle_standby_night, NULL);
+    lv_obj_set_height(standby_night_btn, 52);
+    lv_obj_set_style_radius(standby_night_btn, 22, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(standby_night_btn, 0), tag_font, 0);
     layout_standby();
 }
 
@@ -3783,6 +4018,14 @@ static void apply_layout(void) {
         lv_obj_set_pos(music_previous_button, 190, 1224);
         lv_obj_set_pos(music_toggle_button, 462, 1197);
         lv_obj_set_pos(music_next_button, 710, 1224);
+        if (music_shuffle_button) {
+            lv_obj_set_pos(music_shuffle_button, 44, 1262);
+            lv_obj_set_size(music_shuffle_button, 128, 56);
+        }
+        if (music_repeat_button) {
+            lv_obj_set_pos(music_repeat_button, 908, 1262);
+            lv_obj_set_size(music_repeat_button, 128, 56);
+        }
         lv_obj_set_pos(music_output_card, 38, 1430);
         lv_obj_set_size(music_output_card, 1004, 108);
         lv_obj_set_pos(music_volume_label, 56, 1586);
@@ -4044,6 +4287,14 @@ static void apply_layout(void) {
         lv_obj_set_pos(music_previous_button, transport_cx - 260, 514);
         lv_obj_set_pos(music_toggle_button, transport_cx - 78, 488);
         lv_obj_set_pos(music_next_button, transport_cx + 80, 514);
+        if (music_shuffle_button) {
+            lv_obj_set_pos(music_shuffle_button, mp_right_x, 552);
+            lv_obj_set_size(music_shuffle_button, 132, 56);
+        }
+        if (music_repeat_button) {
+            lv_obj_set_pos(music_repeat_button, mp_right_x + mp_right_w - 132, 552);
+            lv_obj_set_size(music_repeat_button, 132, 56);
+        }
 
         lv_obj_set_pos(music_output_card, mp_right_x, 686);
         lv_obj_set_size(music_output_card, mp_right_w, 102);

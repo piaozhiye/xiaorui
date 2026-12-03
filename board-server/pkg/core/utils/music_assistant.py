@@ -22,7 +22,8 @@ except ImportError:  # pragma: no cover - covered by deployment preflight
 
 
 _ACTIONS = {"play", "pause", "resume", "stop", "next", "previous",
-            "volume_set", "volume_up", "volume_down", "status"}
+            "volume_set", "volume_up", "volume_down", "status",
+            "seek", "shuffle_toggle", "repeat_cycle"}
 _SOURCE_PREFIXES = (
     ("QQ音乐的", "qqmusic"), ("QQ音乐", "qqmusic"),
     ("网易云音乐", "netease"), ("网易云", "netease"),
@@ -521,11 +522,13 @@ def status_snapshot(conn):
         "index": int(queue.get("current_index", queue.get("index", 0)) or 0),
         "position_updated_at": nonnegative_number(queue.get("elapsed_time_last_updated")),
         "queue_size": queue_size,
+        "shuffle_enabled": bool(queue.get("shuffle_enabled", False)),
+        "repeat_mode": str(queue.get("repeat_mode") or "off").lower(),
         "error": "",
     }
 
 
-def control(conn, action, *, query=None, volume=None):
+def control(conn, action, *, query=None, volume=None, position_seconds=None):
     """Execute one voice command against the configured MA Snapcast player."""
     if action not in _ACTIONS:
         return {"ok": False, "error": "不支持的音乐操作"}
@@ -539,6 +542,11 @@ def control(conn, action, *, query=None, volume=None):
     if action == "volume_set" and (not isinstance(volume, int) or isinstance(volume, bool)
                                     or not 0 <= volume <= 100):
         return {"ok": False, "error": "音量需要是 0 到 100 的整数"}
+    if action == "seek":
+        if (isinstance(position_seconds, bool)
+                or not isinstance(position_seconds, (int, float))
+                or position_seconds < 0):
+            return {"ok": False, "error": "跳转位置无效"}
     if websocket_connect is None:
         return {"ok": False, "error": "网关缺少 websockets 同步客户端"}
     try:
@@ -639,6 +647,28 @@ def control(conn, action, *, query=None, volume=None):
                 # A player can switch to a synced queue whose queue_id differs
                 # from its default queue_id, making player_queues/next fail.
                 ma.command("players/cmd/next", {"player_id": player_id})
+            elif action == "seek":
+                ma.command("player_queues/seek", {
+                    "queue_id": queue_id, "position": int(position_seconds),
+                })
+                return {"ok": True, "response": "已定位到曲目位置"}
+            elif action == "shuffle_toggle":
+                new_shuffle = not bool(queue.get("shuffle_enabled", False))
+                ma.command("player_queues/shuffle", {
+                    "queue_id": queue_id, "shuffle_enabled": new_shuffle,
+                })
+                return {"ok": True,
+                        "response": "已开启随机播放" if new_shuffle else "已关闭随机播放",
+                        "shuffle_enabled": new_shuffle}
+            elif action == "repeat_cycle":
+                cur_repeat = str(queue.get("repeat_mode") or "off").lower()
+                next_repeat = {"off": "all", "all": "one", "one": "off"}.get(cur_repeat, "all")
+                ma.command("player_queues/repeat", {
+                    "queue_id": queue_id, "repeat_mode": next_repeat,
+                })
+                repeat_reply = {"all": "已切到列表循环", "one": "已切到单曲循环",
+                                "off": "已关闭循环"}[next_repeat]
+                return {"ok": True, "response": repeat_reply, "repeat_mode": next_repeat}
             else:
                 ma.command(f"player_queues/{action}", {"queue_id": queue_id})
             responses = {"pause": "好，暂停了", "resume": "好，继续播放",

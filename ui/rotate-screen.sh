@@ -13,6 +13,7 @@ esac
 
 weston_ini="${XR_WESTON_INI:-/etc/xdg/weston/weston.ini}"
 weston_init="${XR_WESTON_INIT:-/etc/init.d/S49weston}"
+ui_init="${XR_UI_INIT:-/etc/init.d/S99xiaorui-ui}"
 ui_run="${XR_UI_RUN:-/data/xiaorui-ui/run.sh}"
 runtime_dir="${XDG_RUNTIME_DIR:-/run}"
 wayland_display="${WAYLAND_DISPLAY:-wayland-0}"
@@ -62,5 +63,8 @@ setsid sh -c '
         i=$((i + 1))
     done
     sleep 0.5
+    if [ -x "'"$ui_init"'" ]; then
+        exec "'"$ui_init"'" restart
+    fi
     exec "'"$ui_run"'" --settings
 ' >/tmp/xiaorui_ui_relaunch.log 2>&1 </dev/null &

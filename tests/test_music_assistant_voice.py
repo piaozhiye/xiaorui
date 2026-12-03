@@ -457,6 +457,24 @@ class MusicAssistantVoiceTests(unittest.TestCase):
         self.assertEqual(player["player_id"], "ma_local")
         self.assertEqual(queue["queue_id"], "ma_local")
 
+    def test_seek_shuffle_and_repeat_commands_route_to_ma_queue(self):
+        seek_res = control(self.conn, "seek", position_seconds=42)
+        self.assertTrue(seek_res["ok"])
+        seek_cmd = next(c for c in self.ws.sent if c["command"] == "player_queues/seek")
+        self.assertEqual(seek_cmd["args"]["position"], 42)
+
+        shuf_res = control(self.conn, "shuffle_toggle")
+        self.assertTrue(shuf_res["ok"])
+        self.assertTrue(shuf_res["shuffle_enabled"])
+        shuf_cmd = next(c for c in self.ws.sent if c["command"] == "player_queues/shuffle")
+        self.assertTrue(shuf_cmd["args"]["shuffle_enabled"])
+
+        rep_res = control(self.conn, "repeat_cycle")
+        self.assertTrue(rep_res["ok"])
+        self.assertEqual(rep_res["repeat_mode"], "all")
+        rep_cmd = next(c for c in self.ws.sent if c["command"] == "player_queues/repeat")
+        self.assertEqual(rep_cmd["args"]["repeat_mode"], "all")
+
 
 if __name__ == "__main__":
     unittest.main()

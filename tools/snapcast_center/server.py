@@ -842,11 +842,17 @@ class Handler(BaseHTTPRequestHandler):
         else:
             action = request.get("action") if isinstance(request, dict) else None
             if action not in {"status", "pause", "resume", "stop", "next",
-                              "previous", "volume_set", "volume_up", "volume_down"}:
+                              "previous", "volume_set", "volume_up", "volume_down",
+                              "seek", "shuffle_toggle", "repeat_cycle"}:
                 return self._send(400, "application/json; charset=utf-8",
                                   '{"ok":false,"error":"不支持的 MA 播放操作"}')
             with self.server.music_queue_lock:
-                result = catalog.control(action, volume=request.get("volume"))
+                pos = request.get("position_seconds") if isinstance(request, dict) else None
+                if pos is not None:
+                    result = catalog.control(action, volume=request.get("volume"),
+                                             position_seconds=pos)
+                else:
+                    result = catalog.control(action, volume=request.get("volume"))
         status = 200 if result.get("ok") else 503
         return self._send(status, "application/json; charset=utf-8",
                           json.dumps(result, ensure_ascii=False))

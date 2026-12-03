@@ -166,7 +166,8 @@ static int simple_http(const char *method, const char *path, const char *body,
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     struct timeval timeout =
-        (strstr(path, "/api/ma/play") != NULL || strstr(path, "/api/ma/playlist") != NULL)
+        (strstr(path, "/api/ma/play") != NULL || strstr(path, "/api/ma/playlist") != NULL ||
+         strstr(path, "/api/ma/control") != NULL)
             ? (struct timeval){.tv_sec = 5, .tv_usec = 0}
             : (struct timeval){.tv_sec = 0, .tv_usec = 500000};
     (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
@@ -276,6 +277,10 @@ static int music_status_from_path(const char *path, xr_music_status_t *status)
     parsed = copy_json_number(json, "queue_size", &number);
     if (parsed < 0 || parsed == 1) return -1;
     status->queue_size = (int)number;
+    status->shuffle_enabled = (strstr(json, "\"shuffle_enabled\": true") != NULL ||
+                               strstr(json, "\"shuffle_enabled\":true") != NULL) ? 1 : 0;
+    (void)copy_json_string(json, "repeat_mode", status->repeat_mode,
+                           sizeof(status->repeat_mode));
     return 0;
 }
 
@@ -289,11 +294,12 @@ int xr_music_client_ma_status(xr_music_status_t *status)
     return music_status_from_path("/api/ma/status", status);
 }
 
-static int music_library_from_path(const char *path, xr_music_track_t *tracks,
-                                   unsigned long capacity, unsigned long *count,
-                                   char *error, size_t error_capacity)
+static int music_library_from_path_ex(const char *path, xr_music_track_t *tracks,
+                                      unsigned long capacity, unsigned long *count,
+                                      int *has_more, char *error, size_t error_capacity)
 {
     if (!tracks || !capacity || !count) return -1;
+    if (has_more) *has_more = 0;
     if (error && error_capacity)
         error[0] = '\0';
     char raw[32768];
@@ -305,6 +311,9 @@ static int music_library_from_path(const char *path, xr_music_track_t *tracks,
             (void)copy_json_string(body, "error", error, error_capacity);
         return -1;
     }
+    if (has_more && body &&
+        (strstr(body, "\"has_more\": true") || strstr(body, "\"has_more\":true")))
+        *has_more = 1;
     json = body ? strstr(body, "\"tracks\"") : NULL;
     if (!json) return -1;
     json += strlen("\"tracks\"");
@@ -365,39 +374,65 @@ static int music_library_from_path(const char *path, xr_music_track_t *tracks,
 int xr_music_client_library(xr_music_track_t *tracks, unsigned long capacity,
                             unsigned long *count)
 {
-    return music_library_from_path("/api/library", tracks, capacity, count, NULL, 0);
+    return music_library_from_path_ex("/api/library", tracks, capacity, count,
+                                      NULL, NULL, 0);
+}
+
+int xr_music_client_ma_library_page(int page, xr_music_track_t *tracks,
+                                    unsigned long capacity, unsigned long *count,
+                                    int *has_more, char *error,
+                                    unsigned long error_capacity)
+{
+    if (page < 0) page = 0;
+    char path[96];
+    snprintf(path, sizeof(path), "/api/ma/library?page=%d&page_size=24", page);
+    return music_library_from_path_ex(path, tracks, capacity, count, has_more,
+                                      error, (size_t)error_capacity);
 }
 
 int xr_music_client_ma_library(xr_music_track_t *tracks, unsigned long capacity,
                                unsigned long *count, char *error,
                                unsigned long error_capacity)
 {
-    return music_library_from_path("/api/ma/library?page=0&page_size=24",
-                                   tracks, capacity, count, error,
-                                   (size_t)error_capacity);
+    return xr_music_client_ma_library_page(0, tracks, capacity, count, NULL,
+                                           error, error_capacity);
+}
+
+int xr_music_client_ma_playlists_page(int page, xr_music_track_t *playlists,
+                                      unsigned long capacity, unsigned long *count,
+                                      int *has_more, char *error,
+                                      unsigned long error_capacity)
+{
+    if (page < 0) page = 0;
+    char path[96];
+    snprintf(path, sizeof(path), "/api/ma/playlists?page=%d&page_size=24", page);
+    return music_library_from_path_ex(path, playlists, capacity, count, has_more,
+                                      error, (size_t)error_capacity);
 }
 
 int xr_music_client_ma_playlists(xr_music_track_t *playlists, unsigned long capacity,
                                  unsigned long *count, char *error,
                                  unsigned long error_capacity)
 {
-    return music_library_from_path("/api/ma/playlists?page=0&page_size=24",
-                                   playlists, capacity, count, error,
-                                   (size_t)error_capacity);
+    return xr_music_client_ma_playlists_page(0, playlists, capacity, count, NULL,
+                                             error, error_capacity);
 }
 
-int xr_music_client_ma_playlist_tracks(const char *playlist_uri,
-                                       xr_music_track_t *tracks,
-                                       unsigned long capacity,
-                                       unsigned long *count, char *error,
-                                       unsigned long error_capacity)
+int xr_music_client_ma_playlist_tracks_page(const char *playlist_uri, int page,
+                                            xr_music_track_t *tracks,
+                                            unsigned long capacity,
+                                            unsigned long *count, int *has_more,
+                                            char *error,
+                                            unsigned long error_capacity)
 {
     if (!playlist_uri || !*playlist_uri || strlen(playlist_uri) > 512)
         return -1;
+    if (page < 0) page = 0;
     static const char hex[] = "0123456789ABCDEF";
     char path[1600];
     size_t used = (size_t)snprintf(path, sizeof(path),
-                                   "/api/ma/playlist/tracks?page=0&page_size=24&uri=");
+                                   "/api/ma/playlist/tracks?page=%d&page_size=24&uri=",
+                                   page);
     for (const unsigned char *p = (const unsigned char *)playlist_uri; *p; ++p) {
         if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
             (*p >= '0' && *p <= '9') || *p == '-' || *p == '_' || *p == '.' || *p == '~') {
@@ -411,8 +446,19 @@ int xr_music_client_ma_playlist_tracks(const char *playlist_uri,
         }
     }
     path[used] = '\0';
-    return music_library_from_path(path, tracks, capacity, count, error,
-                                   (size_t)error_capacity);
+    return music_library_from_path_ex(path, tracks, capacity, count, has_more,
+                                      error, (size_t)error_capacity);
+}
+
+int xr_music_client_ma_playlist_tracks(const char *playlist_uri,
+                                       xr_music_track_t *tracks,
+                                       unsigned long capacity,
+                                       unsigned long *count, char *error,
+                                       unsigned long error_capacity)
+{
+    return xr_music_client_ma_playlist_tracks_page(playlist_uri, 0, tracks,
+                                                   capacity, count, NULL,
+                                                   error, error_capacity);
 }
 
 static int music_source_request(const char *path, const char *action, int value,
@@ -420,18 +466,22 @@ static int music_source_request(const char *path, const char *action, int value,
 {
     static const char *const allowed[] = {
         "status", "pause", "resume", "stop", "next", "previous",
-        "volume_set", "volume_up", "volume_down"
+        "volume_set", "volume_up", "volume_down",
+        "seek", "shuffle_toggle", "repeat_cycle"
     };
     if (!path || !action || !response || response_capacity == 0) return -1;
     int valid = 0;
     for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); ++i)
         if (strcmp(action, allowed[i]) == 0) valid = 1;
-    if (!valid || (strcmp(action, "volume_set") == 0 && (value < 0 || value > 100)))
+    if (!valid || (strcmp(action, "volume_set") == 0 && (value < 0 || value > 100)) ||
+        (strcmp(action, "seek") == 0 && value < 0))
         return -1;
     char body[128];
     int body_length = strcmp(action, "volume_set") == 0
         ? snprintf(body, sizeof(body), "{\"action\":\"%s\",\"volume\":%d}", action, value)
-        : snprintf(body, sizeof(body), "{\"action\":\"%s\"}", action);
+        : strcmp(action, "seek") == 0
+            ? snprintf(body, sizeof(body), "{\"action\":\"%s\",\"position_seconds\":%d}", action, value)
+            : snprintf(body, sizeof(body), "{\"action\":\"%s\"}", action);
     if (body_length < 0 || (size_t)body_length >= sizeof(body)) return -1;
     char raw[2048];
     if (simple_http("POST", path, body, raw, sizeof(raw)) < 0) return -1;
