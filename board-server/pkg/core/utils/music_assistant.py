@@ -365,11 +365,8 @@ def _select_player(ma, cfg):
     return player, queue
 
 
-def _choose_track(results, query):
-    # MA's music/search response is grouped by media type (tracks, albums,
-    # artists, ...), while older API variants and test doubles may return a
-    # flat list. Prefer the explicit tracks group, then retain flat-list
-    # compatibility.
+def _rank_tracks(results, query):
+    """Return candidate tracks ordered by best title/artist match."""
     grouped_tracks = results.get("tracks") if isinstance(results, dict) else None
     candidates = _as_items(grouped_tracks) if grouped_tracks is not None else _as_items(results)
     tracks = [item for item in candidates if isinstance(item, dict)
@@ -377,11 +374,36 @@ def _choose_track(results, query):
     if not tracks:
         raise MusicAssistantError("没有找到这首歌")
     key = re.sub(r"[\W_]+", "", query.casefold(), flags=re.UNICODE)
-    for track in tracks:
-        title = str(track.get("name", track.get("title", "")))
-        if re.sub(r"[\W_]+", "", title.casefold(), flags=re.UNICODE) == key:
-            return track
-    return tracks[0]
+    # Split "周杰伦的晴天" -> artist_part="周杰伦", title_part="晴天"
+    parts = [p.strip() for p in re.split(r"[的\s]+", query.strip()) if p.strip()]
+    title_hint = re.sub(r"[\W_]+", "", parts[-1].casefold(), flags=re.UNICODE) if len(parts) >= 2 else ""
+    artist_hint = re.sub(r"[\W_]+", "", parts[0].casefold(), flags=re.UNICODE) if len(parts) >= 2 else ""
+
+    def score(item):
+        title = str(item.get("name", item.get("title", "")))
+        tkey = re.sub(r"[\W_]+", "", title.casefold(), flags=re.UNICODE)
+        artists = item.get("artists") or []
+        anames = " ".join(
+            str(a.get("name", "")) for a in artists if isinstance(a, dict)
+        ).casefold()
+        s = 0
+        if tkey == key:
+            s += 100
+        elif title_hint and tkey == title_hint:
+            s += 90
+        elif title_hint and title_hint in tkey:
+            s += 50
+        if artist_hint and artist_hint in re.sub(r"[\W_]+", "", anames, flags=re.UNICODE):
+            s += 40
+        if any(w in title for w in ("原唱", "翻唱", "女声版", "伴奏", "DJ", "Dj")):
+            s -= 20
+        return s
+
+    return sorted(tracks, key=score, reverse=True)
+
+
+def _choose_track(results, query):
+    return _rank_tracks(results, query)[0]
 
 
 def _authenticate(ma, cfg, *, device_name="小瑞音乐"):
@@ -1006,7 +1028,7 @@ def control(conn, action, *, query=None, volume=None, position_seconds=None):
                         if isinstance(item, dict)]
                     if not tracks:
                         raise MusicAssistantError("Music Assistant 曲库中没有可随机播放的歌曲")
-                    track = random.choice(tracks)
+                    candidates = [random.choice(tracks)]
                 else:
                     search_args = {
                         "search_query": song, "media_types": ["track"], "limit": 10,
@@ -1014,14 +1036,25 @@ def control(conn, action, *, query=None, volume=None, position_seconds=None):
                     if provider_ids:
                         search_args["providers"] = provider_ids
                     results = ma.command("music/search", search_args, timeout=_SEARCH_TIMEOUT)
-                    track = _choose_track(results, song)
-                media_target = (track.get("uri")
-                                if isinstance(track.get("uri"), str) and track["uri"].strip()
-                                else track)
-                ma.command("player_queues/play_media", {
-                    "queue_id": queue_id, "media": media_target, "option": "replace",
-                    "start_from_beginning": True,
-                }, timeout=_PLAY_MEDIA_TIMEOUT)
+                    candidates = _rank_tracks(results, song)[:4]
+                last_err = None
+                track = candidates[0]
+                for cand in candidates:
+                    media_target = (cand.get("uri")
+                                    if isinstance(cand.get("uri"), str) and cand["uri"].strip()
+                                    else cand)
+                    try:
+                        ma.command("player_queues/play_media", {
+                            "queue_id": queue_id, "media": media_target, "option": "replace",
+                            "start_from_beginning": True,
+                        }, timeout=_PLAY_MEDIA_TIMEOUT)
+                        track = cand
+                        last_err = None
+                        break
+                    except MusicAssistantError as exc:
+                        last_err = exc
+                if last_err is not None:
+                    raise last_err
                 title = str(track.get("name", track.get("title", song)))
                 return {"ok": True, "response": f"正在播放{title}"}
             if action == "status":

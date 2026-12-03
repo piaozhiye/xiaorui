@@ -170,7 +170,8 @@ class MusicAssistantVoiceTests(unittest.TestCase):
         self.assertEqual(search["args"]["search_query"], "晴天")
         self.assertEqual(play["args"]["queue_id"], "snap-1")
         self.assertEqual(play["args"]["option"], "replace")
-        self.assertEqual(play["args"]["media"]["uri"], "qqmusic://track/1")
+        media = play["args"]["media"]
+        self.assertEqual(media["uri"] if isinstance(media, dict) else media, "qqmusic://track/1")
 
     def test_browse_returns_library_tracks_with_pagination(self):
         tracks = browse(self.conn, offset=0, limit=8)
@@ -260,7 +261,8 @@ class MusicAssistantVoiceTests(unittest.TestCase):
         result = control(self.conn, "play", query="晴天")
         self.assertTrue(result["ok"])
         play = next(c for c in self.ws.sent if c["command"] == "player_queues/play_media")
-        self.assertEqual(play["args"]["media"]["uri"], "qqmusic://track/legacy")
+        media = play["args"]["media"]
+        self.assertEqual(media["uri"] if isinstance(media, dict) else media, "qqmusic://track/legacy")
 
     def test_explicit_qq_source_limits_search_to_qq_provider(self):
         result = control(self.conn, "play", query="QQ音乐 晴天")
