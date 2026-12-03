@@ -774,7 +774,9 @@ def poll_music_source_login(conn, flow_id):
                         }
                 return {
                     "flow_id": fid, "type": "abort", "step_id": "abort",
-                    "image": "", "reason": "登录未完成（可能已取消或账号登录设备数超限）", "errors": {},
+                    "image": "",
+                    "reason": "登录失败：可能设备数超限或已取消\n请到 QQ 音乐 App 清理旧设备后重试",
+                    "errors": {},
                 }
             raise
         if not isinstance(step, dict):
