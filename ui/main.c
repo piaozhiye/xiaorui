@@ -2266,7 +2266,7 @@ static void update_settings_diagnostics_layout(void) {
     if (!settings_device_card || !memory_caption || !uptime_caption || !platform_label)
         return;
     if (xr_display_is_landscape()) {
-        int card_h = diagnostics_expanded ? 484 : 328;
+        int card_h = diagnostics_expanded ? 484 : 382;
         lv_obj_set_height(settings_device_card, card_h);
         lv_obj_set_pos(memory_caption, 36, 322);
         lv_obj_set_pos(memory_label, 240, 322);
