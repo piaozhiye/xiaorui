@@ -11,10 +11,12 @@ import os
 import random
 import re
 import stat
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 try:
@@ -466,6 +468,102 @@ def create_long_lived_token(base_url, username, password, token_name="小瑞音�
                 continue
             raise
     raise MusicAssistantError("Music Assistant 登录失败")
+
+
+def _save_ui_managed_config(base_url, access_token, credentials_path=None):
+    """Atomically write private MA credentials (0600) shared by UI and voice."""
+    path = Path(
+        credentials_path
+        or os.environ.get("XR_MA_CREDENTIALS_FILE", "").strip()
+        or "/data/xiaorui/snapcast/music-state/private/ma-credentials.json"
+    )
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    fd, temporary = tempfile.mkstemp(prefix=".ma-credentials.", dir=path.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump({"base_url": base_url, "access_token": access_token}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+
+
+def _wait_for_ma_http(base_url, wait_seconds=120):
+    """Wait until local MA HTTP server responds (even with 401/404)."""
+    probe_url = base_url.rstrip("/") + "/info"
+    deadline = time.monotonic() + max(0, float(wait_seconds))
+    while True:
+        try:
+            with urllib.request.urlopen(probe_url, timeout=3):
+                return True
+        except urllib.error.HTTPError:
+            return True
+        except Exception:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(2.0)
+
+
+def auto_provision_local(
+    *,
+    base_url=None,
+    username=None,
+    password=None,
+    credentials_path=None,
+    wait_seconds=120,
+    token_name="小瑞音乐",
+):
+    """Zero-touch first-boot MA onboarding + token binding + local Snapcast setup.
+
+    Never overwrites existing credentials or custom user accounts.
+    """
+    creds_file = (
+        credentials_path
+        or os.environ.get("XR_MA_CREDENTIALS_FILE", "").strip()
+        or "/data/xiaorui/snapcast/music-state/private/ma-credentials.json"
+    )
+    try:
+        p = Path(creds_file)
+        if p.is_file() and p.stat().st_size > 0:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("access_token"), str) and data["access_token"].strip():
+                return {"ok": True, "action": "already_configured"}
+    except (OSError, ValueError, TypeError):
+        pass
+
+    target_url = (base_url or os.environ.get("XR_MA_AUTO_URL", "") or "http://127.0.0.1:8095").strip()
+    target_user = (username or os.environ.get("XR_MA_AUTO_USERNAME", "") or "xiaorui").strip()
+    target_pass = password or os.environ.get("XR_MA_AUTO_PASSWORD", "") or "xiaorui1234"
+
+    if not _wait_for_ma_http(target_url, wait_seconds=wait_seconds):
+        return {"ok": False, "action": "ma_unreachable"}
+
+    _try_first_time_setup(target_url, target_user, target_pass)
+
+    try:
+        token = create_long_lived_token(target_url, target_user, target_pass, token_name=token_name)
+    except Exception as exc:
+        return {"ok": False, "action": "login_failed", "error": type(exc).__name__}
+
+    # Always ensure local external Snapcast (127.0.0.1) is enabled.
+    try:
+        ws_url = _websocket_url(target_url)
+        with websocket_connect(ws_url, open_timeout=4, close_timeout=1,
+                               max_size=2 * 1024 * 1024) as ws:
+            ma = _MAConnection(ws)
+            ma.command("auth", {"token": token, "device_name": token_name})
+            _ensure_external_snapcast_best_effort(ma)
+    except Exception:
+        pass
+
+    _save_ui_managed_config(target_url, token, credentials_path=creds_file)
+    return {"ok": True, "action": "provisioned", "base_url": target_url, "username": target_user}
 
 
 def _validate_connection_config(cfg):

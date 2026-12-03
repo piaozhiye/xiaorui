@@ -18,6 +18,12 @@ USERDATA_ROOT=${XR_MA_USERDATA_ROOT:-/userdata}
 DOCKER_ROOT=${XR_MA_DOCKER_ROOT:-$USERDATA_ROOT/docker}
 DATA_DIR=${XR_MA_DATA_DIR:-$USERDATA_ROOT/xiaorui/music-assistant}
 PRELOAD_IMAGE_TAR=${XR_MA_PRELOAD_IMAGE_TAR:-$USERDATA_ROOT/xiaorui/ma-server-image.tar.gz}
+MA_CREDENTIALS_FILE=${XR_MA_CREDENTIALS_FILE:-/data/xiaorui/snapcast/music-state/private/ma-credentials.json}
+AUTO_PROVISION=${XR_MA_AUTO_PROVISION:-1}
+AUTO_PROVISION_PID=${XR_MA_AUTO_PROVISION_PID:-/run/xiaorui-ma-auto-provision.pid}
+AUTO_PROVISION_LOG=${XR_MA_AUTO_PROVISION_LOG:-/data/xiaorui/ma-auto-provision.log}
+PYTHON_BIN=${XR_MA_PYTHON_BIN:-/data/gwvenv/bin/python}
+GATEWAY_SERVER=${XR_MA_GATEWAY_SERVER:-/data/xiaorui-gateway/server}
 MOUNTS_FILE=${XR_MA_MOUNTS_FILE:-/proc/mounts}
 RESOLV_CONF=${XR_MA_RESOLV_CONF:-/etc/resolv.conf}
 DNS_WAIT_SECONDS=${XR_MA_DNS_WAIT_SECONDS:-120}
@@ -168,6 +174,32 @@ ensure_container() {
         "$IMAGE" >/dev/null || fail "failed to create MA container"
 }
 
+spawn_auto_provision() {
+    [ "$AUTO_PROVISION" = "1" ] || return 0
+    [ ! -s "$MA_CREDENTIALS_FILE" ] || return 0
+    [ -x "$PYTHON_BIN" ] || return 0
+    [ -d "$GATEWAY_SERVER" ] || return 0
+    if [ -r "$AUTO_PROVISION_PID" ]; then
+        ap_pid=$(cat "$AUTO_PROVISION_PID" 2>/dev/null || true)
+        case "$ap_pid" in
+            ''|*[!0-9]*) ;;
+            *)
+                if kill -0 "$ap_pid" 2>/dev/null; then
+                    return 0
+                fi
+                ;;
+        esac
+    fi
+    (
+        trap 'rm -f "$AUTO_PROVISION_PID"' EXIT
+        PYTHONPATH="$GATEWAY_SERVER" "$PYTHON_BIN" -c \
+            'import json; from core.utils.music_assistant import auto_provision_local; print(json.dumps(auto_provision_local(), ensure_ascii=False))' \
+            >>"$AUTO_PROVISION_LOG" 2>&1 || true
+    ) </dev/null >/dev/null 2>&1 &
+    echo "$!" >"$AUTO_PROVISION_PID"
+    log "auto-provision scheduled in background"
+}
+
 command_name=${1:-}
 [ "$#" -le 1 ] || usage
 case "$command_name" in
@@ -187,12 +219,14 @@ case "$command_name" in
         wait_for_host_dns
         if container_running; then
             sync_container_dns
+            spawn_auto_provision
             log "container already running: $NAME"
             exit 0
         fi
         "$DOCKER" start "$NAME" >/dev/null || fail "failed to start MA container"
         container_running || fail "MA container exited during startup; inspect logs with '$0 logs'"
         sync_container_dns
+        spawn_auto_provision
         log "container started: $NAME (MA may still be initializing on TCP 8095)"
         ;;
     stop)
