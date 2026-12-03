@@ -4,19 +4,22 @@
 
 ## Current music path: RK3562 4GB + Buildroot + Docker MA + Snapcast
 
-The main music path runs Music Assistant Server (MA) on the RK3562 4GB Buildroot board. MA manages providers, library and queue; Snapcast distributes one synchronized stream to multiple Xiaorui devices; RockASR, Qwen and RockTTS provide voice control and feedback. Docker Engine runs natively on aarch64, with container data stored under `/userdata`.
+The main music path runs Music Assistant Server (MA) on the RK3562 4GB Buildroot board. MA manages providers, library and queue; Snapcast distributes one synchronized stream to multiple Xiaorui devices; RockASR, Qwen and RockTTS provide voice control and feedback. Docker Engine runs natively on aarch64 with container data stored under `/userdata`, and NetEase Cloud Music is backed by a standalone on-board `NeteaseCloudMusicApi` service (`127.0.0.1:3000`).
 
 - [RK3562 Docker and Music Assistant deployment, kernel config and measured resources](ports/rk3562/DOCKER-MA.md)
 - [RK3562 reproduction guide](ports/rk3562/REPRODUCE.md) · [deployment](ports/rk3562/DEPLOYMENT.md)
 
-### Phone setup
+### Out-of-the-box setup & phone entry points
 
-The touchscreen Settings page has two separate QR codes:
+The factory image preloads the MA container tarball and loads it asynchronously in the background so the LVGL touchscreen starts immediately. End users only need two steps on the screen:
 
-1. **Music Assistant** opens the on-board MA web UI for administrator login, provider setup, library browsing and queue management.
-2. **Phone connection and control** opens the Xiaorui mobile controller for pairing and device playback control. It does not configure MA providers.
+1. **Connect Wi-Fi**: Open **Settings → Device & Network → Wi-Fi** to join a wireless network. Once online, the board automatically provisions MA with a per-device random admin password, saves a long-lived access token, pre-seeds the local external Snapcast player (`127.0.0.1`), and removes `smart_fades` — no manual registration required.
+2. **Bind music accounts**: In **Settings → Music Accounts & Library**, tap **QQ Music (WeChat)**, **QQ Music (QQ)**, or **NetEase Cloud Music** to show a QR login modal directly on the touchscreen. After scanning, tracks sync automatically and voice search (e.g., artist + title with cross-provider fallback) works immediately.
 
-The phone and board must be reachable on the local network. Both QR codes use the board's current network address. Rescan after moving the board to another network; do not assume a fixed lab IP.
+The Settings page also provides two dynamic LAN QR codes for advanced usage:
+
+1. **Music Assistant (passwordless QR)**: Redirects via `/ma-admin` directly into the `:8095` MA admin UI (with the per-device random admin credentials displayed on screen as a manual fallback).
+2. **Phone connection and control**: Opens the Xiaorui mobile web controller (`:8765`) for browser pairing, music account binding, playback control, and multi-room device selection.
 
 The detailed voice-assistant architecture below primarily documents the RK3576 profile. The RK3562 4GB MA deployment and the 2GB PDM/VQE porting notes are separate hardware profiles; their memory results are not interchangeable.
 
