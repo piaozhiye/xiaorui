@@ -13,6 +13,8 @@ import re
 import stat
 import threading
 import time
+import urllib.error
+import urllib.request
 from urllib.parse import urlsplit, urlunsplit
 
 try:
@@ -352,6 +354,55 @@ def _authenticate(ma, cfg, *, device_name="小瑞音乐"):
     ma.command("auth", {"token": token, "device_name": device_name})
 
 
+def _try_first_time_setup(base_url, username, password):
+    """Auto-create the initial MA admin user when onboarding has not run yet."""
+    setup_url = base_url.rstrip("/") + "/setup"
+    payload = json.dumps({
+        "username": username.strip(),
+        "password": password,
+    }, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        setup_url, data=payload,
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            return 200 <= resp.status < 300
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read().decode("utf-8", errors="replace"))
+            err = str(body.get("error") or "")
+        except Exception:
+            err = ""
+        if "at least 8 characters" in err.lower():
+            raise MusicAssistantError("首次创建 MA 账户密码至少需要 8 位") from exc
+        if "at least 2 characters" in err.lower():
+            raise MusicAssistantError("首次创建 MA 账户用户名至少需要 2 位") from exc
+        return False
+    except Exception:
+        return False
+
+
+def _ensure_external_snapcast_best_effort(ma):
+    """Ensure local external Snapcast (127.0.0.1) is configured on fresh MA."""
+    try:
+        providers = ma.command("config/providers") or []
+        has_snapcast = any(
+            isinstance(p, dict) and p.get("domain") == "snapcast" and p.get("enabled")
+            for p in providers
+        )
+        if not has_snapcast:
+            ma.command("config/providers/save", {
+                "provider_domain": "snapcast",
+                "values": {
+                    "snapcast_use_external_server": True,
+                    "snapcast_server_host": "127.0.0.1",
+                },
+            }, timeout=8.0)
+    except Exception:
+        pass
+
+
 def create_long_lived_token(base_url, username, password, token_name="小瑞音乐"):
     """Authenticate once and create a token for the board's local integration."""
     if not isinstance(username, str) or not username.strip() or len(username) > 256:
@@ -363,26 +414,37 @@ def create_long_lived_token(base_url, username, password, token_name="小瑞音�
     if websocket_connect is None:
         raise MusicAssistantError("网关缺少 websockets 同步客户端")
     ws_url = _websocket_url(base_url)
-    with websocket_connect(ws_url, open_timeout=4, close_timeout=1,
-                           max_size=2 * 1024 * 1024) as ws:
-        ma = _MAConnection(ws)
-        login = ma.command("auth/login", {
-            "username": username.strip(), "password": password,
-            "device_name": token_name,
-        })
-        session_token = (login.get("access_token", login.get("token"))
-                         if isinstance(login, dict) else None)
-        if not isinstance(session_token, str) or not session_token:
-            raise MusicAssistantError("Music Assistant 登录失败")
-        ma.command("auth", {"token": session_token, "device_name": token_name})
-        result = ma.command("auth/token/create", {
-            "name": token_name, "is_long_lived": True,
-        })
-        token = (result.get("token", result.get("access_token"))
-                 if isinstance(result, dict) else result)
-        if not isinstance(token, str) or not token:
-            raise MusicAssistantError("Music Assistant 未返回设备访问凭据")
-        return token
+    for attempt in range(2):
+        try:
+            with websocket_connect(ws_url, open_timeout=4, close_timeout=1,
+                                   max_size=2 * 1024 * 1024) as ws:
+                ma = _MAConnection(ws)
+                login = ma.command("auth/login", {
+                    "username": username.strip(), "password": password,
+                    "device_name": token_name,
+                })
+                session_token = (login.get("access_token", login.get("token"))
+                                 if isinstance(login, dict) else None)
+                if not isinstance(session_token, str) or not session_token:
+                    raise MusicAssistantError("Music Assistant 登录失败")
+                ma.command("auth", {"token": session_token, "device_name": token_name})
+                result = ma.command("auth/token/create", {
+                    "name": token_name, "is_long_lived": True,
+                })
+                token = (result.get("token", result.get("access_token"))
+                         if isinstance(result, dict) else result)
+                if not isinstance(token, str) or not token:
+                    raise MusicAssistantError("Music Assistant 未返回设备访问凭据")
+                if attempt > 0:
+                    _ensure_external_snapcast_best_effort(ma)
+                return token
+        except MusicAssistantError:
+            raise
+        except Exception:
+            if attempt == 0 and _try_first_time_setup(base_url, username, password):
+                continue
+            raise
+    raise MusicAssistantError("Music Assistant 登录失败")
 
 
 def _validate_connection_config(cfg):
