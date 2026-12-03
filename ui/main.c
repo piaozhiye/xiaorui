@@ -43,6 +43,31 @@ static lv_obj_t *settings_ma_url_label;
 static lv_obj_t *settings_sound_card;
 static lv_obj_t *settings_device_card;
 static lv_obj_t *settings_ma_status;
+static lv_obj_t *settings_ma_admin_label;
+static uint64_t settings_ma_admin_checked_ms;
+
+/* Touchscreen Music Source QR Login Modal */
+#define MA_LOGIN_QR_SIZE 280
+static lv_obj_t *ma_login_overlay;
+static lv_obj_t *ma_login_card;
+static lv_obj_t *ma_login_title_label;
+static lv_obj_t *ma_login_qr_canvas;
+static lv_obj_t *ma_login_status_label;
+static lv_obj_t *qq_wx_login_button;
+static lv_obj_t *qq_qq_login_button;
+static lv_obj_t *netease_login_button;
+static lv_color32_t ma_login_qr_pixels[MA_LOGIN_QR_SIZE * MA_LOGIN_QR_SIZE];
+static pthread_mutex_t ma_login_mutex = PTHREAD_MUTEX_INITIALIZER;
+static bool ma_login_active;
+static bool ma_login_cancel;
+static bool ma_login_dirty;
+static bool ma_login_has_qr;
+static bool ma_login_succeeded;
+static uint64_t ma_login_auto_close_ms;
+static char ma_login_domain[32];
+static char ma_login_method[16];
+static char ma_login_qr_path[160];
+static char ma_login_status_text[160];
 static lv_obj_t *settings_network_status;
 static lv_obj_t *settings_exit_button;
 static lv_obj_t *settings_exit_hint;
@@ -152,6 +177,14 @@ static lv_obj_t *music_volume_slider;
 static lv_obj_t *music_previous_button;
 static lv_obj_t *music_next_button;
 static lv_obj_t *music_toggle_button;
+static lv_obj_t *music_shuffle_button;
+static lv_obj_t *music_repeat_button;
+static bool music_ma_shuffle_enabled;
+static char music_ma_repeat_mode[16] = "off";
+static char music_last_cover_title[XR_MUSIC_TEXT_CAP];
+static uint64_t music_cover_dimmed_at_ms;
+static int music_library_page_num = 0;
+static int music_library_has_more = 0;
 static lv_obj_t *music_library_return_button;
 #define XR_MUSIC_VIS_BARS 64
 static lv_obj_t *music_visualizer_bars[XR_MUSIC_VIS_BARS];
@@ -226,6 +259,43 @@ static lv_obj_t *standby_date_label;
 static lv_obj_t *standby_divider;
 static lv_obj_t *standby_media_label;
 static lv_obj_t *standby_hint_label;
+static lv_obj_t *standby_night_btn;
+static int standby_night_override = -1; /* -1=自动(22:00-07:00), 0=日间, 1=夜间 */
+static lv_obj_t *wifi_settings_button;
+static lv_obj_t *wifi_overlay;
+static lv_obj_t *wifi_modal;
+static lv_obj_t *wifi_modal_title;
+static lv_obj_t *wifi_modal_status;
+static lv_obj_t *wifi_scan_btn;
+static lv_obj_t *wifi_close_btn;
+static lv_obj_t *wifi_list_container;
+static lv_obj_t *wifi_pwd_panel;
+static lv_obj_t *wifi_pwd_ssid_label;
+static lv_obj_t *wifi_pwd_textarea;
+static lv_obj_t *wifi_pwd_eye_btn;
+static lv_obj_t *wifi_pwd_back_btn;
+static lv_obj_t *wifi_pwd_connect_btn;
+static lv_obj_t *wifi_pwd_feedback;
+static lv_obj_t *wifi_keyboard;
+static bool wifi_overlay_visible;
+static bool wifi_pwd_visible;
+static void open_wifi_overlay_clicked(lv_event_t *event);
+static char wifi_selected_ssid[96];
+static xr_wifi_network_t wifi_networks[XR_WIFI_NETWORK_CAP];
+static unsigned long wifi_network_count;
+static pthread_mutex_t wifi_async_mutex = PTHREAD_MUTEX_INITIALIZER;
+static bool wifi_scan_busy;
+static bool wifi_scan_done;
+static int wifi_scan_rc;
+static xr_wifi_network_t wifi_scan_buf[XR_WIFI_NETWORK_CAP];
+static unsigned long wifi_scan_buf_count;
+static char wifi_scan_err[XR_MUSIC_TEXT_CAP];
+static xr_wifi_status_t wifi_status_cache;
+static bool wifi_status_cache_ok;
+static bool wifi_connect_busy;
+static bool wifi_connect_done;
+static int wifi_connect_rc;
+static char wifi_connect_msg[XR_MUSIC_TEXT_CAP];
 static lv_ft_info_t standby_clock_font;
 static bool standby_visible;
 static uint64_t last_activity_ms;
@@ -642,7 +712,7 @@ static void set_music_timeline(const xr_music_status_t *status) {
             lv_slider_set_value(music_progress_bar, value, LV_ANIM_OFF);
         if (music_seek_is_busy()) {
             lv_obj_add_state(music_progress_bar, LV_STATE_DISABLED);
-        } else if (!music_current_ma && status->has_duration && status->duration_seconds > 0.0 &&
+        } else if (status->has_duration && status->duration_seconds > 0.0 &&
             (strcmp(status->state, "playing") == 0 ||
              strcmp(status->state, "paused") == 0))
             lv_obj_clear_state(music_progress_bar, LV_STATE_DISABLED);
@@ -679,8 +749,62 @@ static void set_music_timeline(const xr_music_status_t *status) {
     }
 }
 
+static void update_music_mode_buttons(void) {
+    if (music_shuffle_button) {
+        if (!music_current_ma) {
+            lv_obj_add_flag(music_shuffle_button, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_clear_flag(music_shuffle_button, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_bg_color(music_shuffle_button,
+                lv_color_hex(music_ma_shuffle_enabled ? 0x244c54 : 0x1a2636), 0);
+            lv_obj_set_style_border_color(music_shuffle_button,
+                lv_color_hex(music_ma_shuffle_enabled ? 0x69d4c2 : 0x33475c), 0);
+            lv_obj_t *lbl = lv_obj_get_child(music_shuffle_button, 0);
+            if (lbl) {
+                lv_label_set_text(lbl, music_ma_shuffle_enabled ? "随机 开" : "随机");
+                lv_obj_set_style_text_color(lbl,
+                    lv_color_hex(music_ma_shuffle_enabled ? 0x8fe3c3 : 0xa5b7c2), 0);
+            }
+        }
+    }
+    if (music_repeat_button) {
+        if (!music_current_ma) {
+            lv_obj_add_flag(music_repeat_button, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_clear_flag(music_repeat_button, LV_OBJ_FLAG_HIDDEN);
+            bool is_one = strcmp(music_ma_repeat_mode, "one") == 0;
+            bool is_all = strcmp(music_ma_repeat_mode, "all") == 0;
+            bool active = is_one || is_all;
+            lv_obj_set_style_bg_color(music_repeat_button,
+                lv_color_hex(is_one ? 0x483824 : (is_all ? 0x244c54 : 0x1a2636)), 0);
+            lv_obj_set_style_border_color(music_repeat_button,
+                lv_color_hex(is_one ? 0xf0b36f : (is_all ? 0x69d4c2 : 0x33475c)), 0);
+            lv_obj_t *lbl = lv_obj_get_child(music_repeat_button, 0);
+            if (lbl) {
+                lv_label_set_text(lbl, is_one ? "单曲" : (is_all ? "循环" : "顺序"));
+                lv_obj_set_style_text_color(lbl,
+                    lv_color_hex(active ? (is_one ? 0xffd08a : 0x8fe3c3) : 0xa5b7c2), 0);
+            }
+        }
+    }
+}
+
 static void apply_music_status_to_ui(const xr_music_status_t *status) {
     if (!status) return;
+    if (music_current_ma) {
+        music_ma_shuffle_enabled = status->shuffle_enabled != 0;
+        snprintf(music_ma_repeat_mode, sizeof(music_ma_repeat_mode), "%s",
+                 status->repeat_mode[0] ? status->repeat_mode : "off");
+    }
+    update_music_mode_buttons();
+    if (music_current_ma && status->title[0] &&
+        strcmp(status->title, music_last_cover_title) != 0) {
+        snprintf(music_last_cover_title, sizeof(music_last_cover_title), "%s", status->title);
+        if (music_player_art) {
+            lv_obj_set_style_opa(music_player_art, LV_OPA_50, 0);
+            music_cover_dimmed_at_ms = monotonic_ms();
+        }
+    }
     char response[XR_MUSIC_TEXT_CAP];
     const char *state_text = strcmp(status->state, "paused") == 0 ? "已暂停" :
         strcmp(status->state, "starting") == 0 ? "正在启动" :
@@ -1102,7 +1226,7 @@ static void refresh_dynamic_music_cover(uint64_t now_ms) {
     static uint64_t last_check_ms = 0;
     static time_t last_mtime = 0;
     static off_t last_size = 0;
-    if (demo || now_ms - last_check_ms < 2000)
+    if (demo || now_ms - last_check_ms < (music_visible ? 600ULL : 2000ULL))
         return;
     last_check_ms = now_ms;
     const char *path = getenv("XR_UI_DYNAMIC_COVER_FILE");
@@ -1110,17 +1234,25 @@ static void refresh_dynamic_music_cover(uint64_t now_ms) {
     struct stat st;
     if (stat(path, &st) != 0 || st.st_size <= 54)
         return;
-    if (st.st_mtime == last_mtime && st.st_size == last_size)
+    if (st.st_mtime == last_mtime && st.st_size == last_size) {
+        if (music_cover_dimmed_at_ms && now_ms - music_cover_dimmed_at_ms >= 2500ULL) {
+            music_cover_dimmed_at_ms = 0;
+            if (music_player_art)
+                lv_obj_set_style_opa(music_player_art, LV_OPA_COVER, 0);
+        }
         return;
+    }
     if (!load_music_cover_from_path(path, music_art_large, 956, 620))
         return;
     last_mtime = st.st_mtime;
     last_size = st.st_size;
     music_art_loaded = true;
+    music_cover_dimmed_at_ms = 0;
     make_music_cover_thumbnail();
     if (music_player_art) {
         lv_canvas_set_buffer(music_player_art, music_art_large, 956, 620,
                              LV_IMG_CF_TRUE_COLOR_ALPHA);
+        lv_obj_set_style_opa(music_player_art, LV_OPA_COVER, 0);
         lv_obj_invalidate(music_player_art);
     }
     if (music_home_art) {
@@ -1594,12 +1726,65 @@ static void open_ma_playlist_row_clicked(lv_event_t *event) {
     char name_copy[XR_MUSIC_TEXT_CAP];
     snprintf(uri_copy, sizeof(uri_copy), "%s", pl->id);
     snprintf(name_copy, sizeof(name_copy), "%s", pl->title);
+    music_library_page_num = 0;
     load_ma_playlist_tracks_view(uri_copy, name_copy);
 }
 
 static void back_to_ma_playlists_clicked(lv_event_t *event) {
     (void)event;
+    music_library_page_num = 0;
     load_ma_playlists_view();
+}
+
+static void music_page_prev_clicked(lv_event_t *event) {
+    (void)event;
+    if (music_library_page_num <= 0) return;
+    music_library_page_num--;
+    open_music_library(NULL);
+    if (music_library_list)
+        lv_obj_scroll_to_y(music_library_list, 0, LV_ANIM_OFF);
+}
+
+static void music_page_next_clicked(lv_event_t *event) {
+    (void)event;
+    if (!music_library_has_more) return;
+    music_library_page_num++;
+    open_music_library(NULL);
+    if (music_library_list)
+        lv_obj_scroll_to_y(music_library_list, 0, LV_ANIM_OFF);
+}
+
+static void append_music_pagination_bar(int y) {
+    if (!music_library_list || !music_library_ma) return;
+    if (music_library_page_num == 0 && !music_library_has_more) return;
+    int list_w = (int)lv_obj_get_style_width(music_library_list, LV_PART_MAIN);
+    if (list_w < 600) list_w = 972;
+    int bar_w = list_w - 16;
+    lv_obj_t *bar = panel(music_library_list, 0, y + 6, bar_w, 72, 0x162230, 20);
+    lv_obj_set_style_border_width(bar, 1, 0);
+    lv_obj_set_style_border_color(bar, lv_color_hex(0x2c4054), 0);
+
+    lv_obj_t *prev = button(bar, "← 上一页", 14, 10, 168,
+                            music_page_prev_clicked, NULL);
+    lv_obj_set_height(prev, 52);
+    lv_obj_set_style_radius(prev, 18, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(prev, 0), body_font.font, 0);
+    if (music_library_page_num <= 0)
+        lv_obj_add_state(prev, LV_STATE_DISABLED);
+
+    char page_text[32];
+    snprintf(page_text, sizeof(page_text), "第 %d 页", music_library_page_num + 1);
+    lv_obj_t *pg_lbl = label(bar, page_text, 200, 19, bar_w - 400,
+                             body_font.font, 0xc7d5dd);
+    lv_obj_set_style_text_align(pg_lbl, LV_TEXT_ALIGN_CENTER, 0);
+
+    lv_obj_t *next = button(bar, "下一页 →", bar_w - 182, 10, 168,
+                            music_page_next_clicked, NULL);
+    lv_obj_set_height(next, 52);
+    lv_obj_set_style_radius(next, 18, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(next, 0), body_font.font, 0);
+    if (!music_library_has_more)
+        lv_obj_add_state(next, LV_STATE_DISABLED);
 }
 
 static lv_obj_t *build_music_playlist_row(unsigned long index) {
@@ -1698,29 +1883,35 @@ static void load_ma_playlists_view(void) {
     ma_active_playlist_uri[0] = '\0';
     ma_active_playlist_name[0] = '\0';
     unsigned long count = 0;
+    int has_more = 0;
     char err[XR_MUSIC_TEXT_CAP] = {0};
-    int rc = xr_music_client_ma_playlists(music_tracks, XR_MUSIC_LIBRARY_CAP, &count,
-                                          err, sizeof(err));
+    int rc = xr_music_client_ma_playlists_page(music_library_page_num,
+                                               music_tracks, XR_MUSIC_LIBRARY_CAP,
+                                               &count, &has_more, err, sizeof(err));
     clear_music_track_widgets();
     lv_obj_clean(music_library_list);
     if (rc == 0) {
         music_track_count = count;
+        music_library_has_more = has_more;
         if (count == 0) {
             lv_label_set_text(music_library_hint, "MA 歌单 · 暂无歌单");
             lv_label_set_text(music_empty_title, "Music Assistant 暂无歌单");
             lv_label_set_text(music_empty_detail, "在 Music Assistant 中同步 QQ 音乐或网易云歌单后刷新。");
             lv_obj_clear_flag(music_empty_card, LV_OBJ_FLAG_HIDDEN);
         } else {
-            char summary[96];
+            char summary[160];
             snprintf(summary, sizeof(summary),
-                     "MA 歌单 · 共 %lu 个歌单 · 点歌单看曲目，点播放直接顺播", count);
+                     "MA 歌单 · 第 %d 页（%lu 个） · 点歌单看曲目，点播放直接顺播",
+                     music_library_page_num + 1, count);
             lv_label_set_text(music_library_hint, summary);
             lv_obj_add_flag(music_empty_card, LV_OBJ_FLAG_HIDDEN);
             for (unsigned long i = 0; i < count; ++i)
                 build_music_playlist_row(i);
+            append_music_pagination_bar((int)(count * 128));
         }
     } else {
         music_track_count = 0;
+        music_library_has_more = 0;
         lv_label_set_text(music_library_hint, err[0] ? err : "读取 MA 歌单失败");
         lv_label_set_text(music_empty_title, "暂时无法读取歌单");
         lv_label_set_text(music_empty_detail, err[0] ? err : "请检查 Music Assistant 服务连接后重试。");
@@ -1735,18 +1926,21 @@ static void load_ma_playlist_tracks_view(const char *uri, const char *name) {
     snprintf(ma_active_playlist_name, sizeof(ma_active_playlist_name), "%s",
              (name && *name) ? name : "歌单");
     unsigned long count = 0;
+    int has_more = 0;
     char err[XR_MUSIC_TEXT_CAP] = {0};
-    int rc = xr_music_client_ma_playlist_tracks(ma_active_playlist_uri,
-                                                music_tracks, XR_MUSIC_LIBRARY_CAP,
-                                                &count, err, sizeof(err));
+    int rc = xr_music_client_ma_playlist_tracks_page(ma_active_playlist_uri,
+                                                     music_library_page_num,
+                                                     music_tracks, XR_MUSIC_LIBRARY_CAP,
+                                                     &count, &has_more, err, sizeof(err));
     clear_music_track_widgets();
     lv_obj_clean(music_library_list);
     if (rc == 0) {
         music_track_count = count;
+        music_library_has_more = has_more;
         char summary[XR_MUSIC_TEXT_CAP + 128];
         snprintf(summary, sizeof(summary),
-                 "歌单「%s」 · 已加载 %lu 首 · 点击任意曲目自动顺播",
-                 ma_active_playlist_name, count);
+                 "歌单「%s」 · 第 %d 页（%lu 首） · 点击任意曲目自动顺播",
+                 ma_active_playlist_name, music_library_page_num + 1, count);
         lv_label_set_text(music_library_hint, summary);
         lv_obj_add_flag(music_empty_card, LV_OBJ_FLAG_HIDDEN);
         rebuild_filtered_music_rows();
@@ -1757,6 +1951,7 @@ static void load_ma_playlist_tracks_view(const char *uri, const char *name) {
         }
     } else {
         music_track_count = 0;
+        music_library_has_more = 0;
         lv_label_set_text(music_library_hint, err[0] ? err : "读取歌单曲目失败");
         lv_label_set_text(music_empty_title, "暂时无法读取歌单曲目");
         lv_label_set_text(music_empty_detail, err[0] ? err : "请返回歌单列表重试。");
@@ -1769,6 +1964,7 @@ static void select_music_source_filter(lv_event_t *event) {
     if (filter < 0 || filter > 4) filter = 0;
     int prev_playlist_view = ma_playlist_view;
     music_library_source_filter = filter;
+    music_library_page_num = 0;
     update_music_filter_pills();
     if (filter == 1) {
         load_ma_playlists_view();
@@ -1853,6 +2049,7 @@ static void rebuild_filtered_music_rows(void) {
         lv_obj_clear_flag(music_empty_card, LV_OBJ_FLAG_HIDDEN);
     } else if (shown > 0) {
         lv_obj_add_flag(music_empty_card, LV_OBJ_FLAG_HIDDEN);
+        append_music_pagination_bar(y_offset + (int)(shown * 128));
     }
 }
 
@@ -1892,10 +2089,13 @@ static void open_music_library(lv_event_t *event) {
         return;
     }
     ma_playlist_view = 0;
+    int has_more = 0;
     int library_result = music_library_ma
-        ? xr_music_client_ma_library(music_tracks, XR_MUSIC_LIBRARY_CAP, &count,
-                                     ma_library_error, sizeof(ma_library_error))
+        ? xr_music_client_ma_library_page(music_library_page_num, music_tracks,
+                                          XR_MUSIC_LIBRARY_CAP, &count, &has_more,
+                                          ma_library_error, sizeof(ma_library_error))
         : xr_music_client_library(music_tracks, XR_MUSIC_LIBRARY_CAP, &count);
+    music_library_has_more = music_library_ma ? has_more : 0;
     if (library_result == 0 && count == 0 && !music_library_ma && !music_library_user_selected) {
         unsigned long ma_count = 0;
         char fallback_err[XR_MUSIC_TEXT_CAP] = {0};
@@ -2066,7 +2266,7 @@ static void update_settings_diagnostics_layout(void) {
     if (!settings_device_card || !memory_caption || !uptime_caption || !platform_label)
         return;
     if (xr_display_is_landscape()) {
-        int card_h = diagnostics_expanded ? 484 : 328;
+        int card_h = diagnostics_expanded ? 484 : 382;
         lv_obj_set_height(settings_device_card, card_h);
         lv_obj_set_pos(memory_caption, 36, 322);
         lv_obj_set_pos(memory_label, 240, 322);
@@ -2110,6 +2310,35 @@ static void toggle_diagnostics(lv_event_t *event) {
 static void music_previous(lv_event_t *event) { (void)event; music_action("previous", 0); }
 static void music_next(lv_event_t *event) { (void)event; music_action("next", 0); }
 
+static void music_shuffle_clicked(lv_event_t *event) {
+    (void)event;
+    if (!music_current_ma || music_seek_is_busy()) return;
+    char response[XR_MUSIC_TEXT_CAP] = {0};
+    if (xr_music_client_ma_request("shuffle_toggle", 0, response, sizeof(response)) == 0) {
+        music_ma_shuffle_enabled = !music_ma_shuffle_enabled;
+        update_music_mode_buttons();
+        if (music_status_label && response[0])
+            lv_label_set_text(music_status_label, response);
+    }
+}
+
+static void music_repeat_clicked(lv_event_t *event) {
+    (void)event;
+    if (!music_current_ma || music_seek_is_busy()) return;
+    char response[XR_MUSIC_TEXT_CAP] = {0};
+    if (xr_music_client_ma_request("repeat_cycle", 0, response, sizeof(response)) == 0) {
+        if (strcmp(music_ma_repeat_mode, "off") == 0)
+            snprintf(music_ma_repeat_mode, sizeof(music_ma_repeat_mode), "all");
+        else if (strcmp(music_ma_repeat_mode, "all") == 0)
+            snprintf(music_ma_repeat_mode, sizeof(music_ma_repeat_mode), "one");
+        else
+            snprintf(music_ma_repeat_mode, sizeof(music_ma_repeat_mode), "off");
+        update_music_mode_buttons();
+        if (music_status_label && response[0])
+            lv_label_set_text(music_status_label, response);
+    }
+}
+
 static void music_toggle(lv_event_t *event) {
     (void)event;
     if (strstr(current_music_status, "已暂停"))
@@ -2146,15 +2375,19 @@ static int music_seek_target_seconds(double duration, int slider_value) {
 
 typedef struct {
     int target;
+    bool is_ma;
 } music_seek_job_t;
 
 static void *music_seek_worker(void *argument) {
     music_seek_job_t *job = argument;
     char response[XR_MUSIC_TEXT_CAP] = {0};
-    int result = xr_music_client_request("seek", job->target, response,
-                                         sizeof(response));
+    int result = job->is_ma
+        ? xr_music_client_ma_request("seek", job->target, response, sizeof(response))
+        : xr_music_client_request("seek", job->target, response, sizeof(response));
     xr_music_status_t status = {0};
-    bool has_status = xr_music_client_status(&status) == 0;
+    bool has_status = job->is_ma
+        ? (xr_music_client_ma_status(&status) == 0)
+        : (xr_music_client_status(&status) == 0);
     pthread_mutex_lock(&music_seek_mutex);
     music_seek_result = result;
     music_seek_has_status = has_status;
@@ -2171,6 +2404,7 @@ static int music_seek_start_async(int target) {
     music_seek_job_t *job = malloc(sizeof(*job));
     if (!job) return -1;
     job->target = target;
+    job->is_ma = music_current_ma;
     pthread_mutex_lock(&music_seek_mutex);
     if (music_seek_pending) {
         pthread_mutex_unlock(&music_seek_mutex);
@@ -2388,7 +2622,7 @@ static void settings_update_ma_qr(const char *ip_address, bool ma_online) {
         return;
     }
     char url[sizeof(settings_ma_qr_payload)];
-    int length = snprintf(url, sizeof(url), "http://%s:8095/", ip_address);
+    int length = snprintf(url, sizeof(url), "http://%s:8765/ma-admin", ip_address);
     if (length < 0 || (size_t)length >= sizeof(url)) {
         settings_ma_qr_payload[0] = '\0';
         lv_obj_add_flag(settings_ma_qr_canvas, LV_OBJ_FLAG_HIDDEN);
@@ -2405,7 +2639,9 @@ static void settings_update_ma_qr(const char *ip_address, bool ma_online) {
         return;
     }
     lv_obj_clear_flag(settings_ma_qr_canvas, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(settings_ma_url_label, settings_ma_qr_payload);
+    char label_text[160];
+    snprintf(label_text, sizeof(label_text), "扫码免密直登 · http://%s:8095/", ip_address);
+    lv_label_set_text(settings_ma_url_label, label_text);
 }
 
 static void pairing_set_layout(bool show_qr) {
@@ -2939,8 +3175,233 @@ static void refresh_settings_network(uint64_t now_ms) {
     settings_update_ma_qr(lan_address, ma_online);
 }
 
+static void *ma_login_worker(void *unused) {
+    (void)unused;
+    char domain[32] = {0}, method[16] = {0};
+    pthread_mutex_lock(&ma_login_mutex);
+    snprintf(domain, sizeof(domain), "%s", ma_login_domain);
+    snprintf(method, sizeof(method), "%s", ma_login_method);
+    pthread_mutex_unlock(&ma_login_mutex);
+
+    char flow_id[128] = {0}, qr_bmp[160] = {0}, err[160] = {0};
+    if (xr_music_client_ma_source_login_start(domain, method, flow_id, sizeof(flow_id),
+                                              qr_bmp, sizeof(qr_bmp), err, sizeof(err)) != 0) {
+        pthread_mutex_lock(&ma_login_mutex);
+        snprintf(ma_login_status_text, sizeof(ma_login_status_text),
+                 "获取二维码失败：%.120s", err[0] ? err : "请确认网络正常");
+        ma_login_dirty = true;
+        ma_login_active = false;
+        pthread_mutex_unlock(&ma_login_mutex);
+        return NULL;
+    }
+    pthread_mutex_lock(&ma_login_mutex);
+    if (qr_bmp[0]) {
+        snprintf(ma_login_qr_path, sizeof(ma_login_qr_path), "%s", qr_bmp);
+        ma_login_has_qr = true;
+    }
+    snprintf(ma_login_status_text, sizeof(ma_login_status_text),
+             "请使用手机 App 扫一扫确认登录…");
+    ma_login_dirty = true;
+    pthread_mutex_unlock(&ma_login_mutex);
+
+    for (int i = 0; i < 90 && flow_id[0]; ++i) {
+        for (int t = 0; t < 20; ++t) {
+            pthread_mutex_lock(&ma_login_mutex);
+            bool cancel = ma_login_cancel;
+            pthread_mutex_unlock(&ma_login_mutex);
+            if (cancel) {
+                pthread_mutex_lock(&ma_login_mutex);
+                ma_login_active = false;
+                pthread_mutex_unlock(&ma_login_mutex);
+                return NULL;
+            }
+            const struct timespec d = {.tv_sec = 0, .tv_nsec = 100000000};
+            nanosleep(&d, NULL);
+        }
+        char stype[32] = {0}, poll_bmp[160] = {0}, reason[128] = {0};
+        if (xr_music_client_ma_source_login_poll(flow_id, stype, sizeof(stype),
+                                                 poll_bmp, sizeof(poll_bmp),
+                                                 reason, sizeof(reason)) != 0)
+            continue;
+        pthread_mutex_lock(&ma_login_mutex);
+        if (poll_bmp[0]) {
+            snprintf(ma_login_qr_path, sizeof(ma_login_qr_path), "%s", poll_bmp);
+            ma_login_has_qr = true;
+            ma_login_dirty = true;
+        }
+        if (strcmp(stype, "finish") == 0) {
+            snprintf(ma_login_status_text, sizeof(ma_login_status_text),
+                     "绑定成功！正在同步曲库，可以直接听歌了");
+            ma_login_succeeded = true;
+            ma_login_dirty = true;
+            ma_login_active = false;
+            pthread_mutex_unlock(&ma_login_mutex);
+            return NULL;
+        }
+        if (strcmp(stype, "abort") == 0 || strcmp(stype, "error") == 0) {
+            snprintf(ma_login_status_text, sizeof(ma_login_status_text),
+                     "%.140s", reason[0] ? reason : "登录已取消或超时，请关闭后重试");
+            ma_login_dirty = true;
+            ma_login_active = false;
+            pthread_mutex_unlock(&ma_login_mutex);
+            return NULL;
+        }
+        pthread_mutex_unlock(&ma_login_mutex);
+    }
+    pthread_mutex_lock(&ma_login_mutex);
+    ma_login_active = false;
+    pthread_mutex_unlock(&ma_login_mutex);
+    return NULL;
+}
+
+static void close_ma_login_overlay(lv_event_t *event) {
+    (void)event;
+    pthread_mutex_lock(&ma_login_mutex);
+    ma_login_cancel = true;
+    pthread_mutex_unlock(&ma_login_mutex);
+    if (ma_login_overlay)
+        lv_obj_add_flag(ma_login_overlay, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void open_ma_login_modal(const char *domain, const char *method, const char *title) {
+    if (!ma_login_overlay) {
+        ma_login_overlay = lv_obj_create(lv_scr_act());
+        lv_obj_set_size(ma_login_overlay, LV_PCT(100), LV_PCT(100));
+        lv_obj_set_pos(ma_login_overlay, 0, 0);
+        lv_obj_set_style_bg_color(ma_login_overlay, lv_color_hex(0x091018), 0);
+        lv_obj_set_style_bg_opa(ma_login_overlay, LV_OPA_80, 0);
+        lv_obj_set_style_border_width(ma_login_overlay, 0, 0);
+        lv_obj_clear_flag(ma_login_overlay, LV_OBJ_FLAG_SCROLLABLE);
+
+        ma_login_card = panel(ma_login_overlay, 0, 0, 560, 580, 0x1b2939, 28);
+        lv_obj_center(ma_login_card);
+        accent_card(ma_login_card, 0x69d4c2);
+        ma_login_title_label = label(ma_login_card, "", 40, 26, 480, title_font.font, 0xf1d2a1);
+        lv_obj_set_style_text_align(ma_login_title_label, LV_TEXT_ALIGN_CENTER, 0);
+
+        lv_obj_t *qr_frame = panel(ma_login_card, 130, 92, 300, 300, 0xffffff, 18);
+        ma_login_qr_canvas = lv_canvas_create(qr_frame);
+        lv_canvas_set_buffer(ma_login_qr_canvas, ma_login_qr_pixels,
+                             MA_LOGIN_QR_SIZE, MA_LOGIN_QR_SIZE,
+                             LV_IMG_CF_TRUE_COLOR_ALPHA);
+        lv_obj_center(ma_login_qr_canvas);
+        lv_obj_add_flag(ma_login_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+
+        ma_login_status_label = label(ma_login_card, "正在获取登录二维码…", 28, 408, 504,
+                                      tag_font, 0x82c6b0);
+        lv_obj_set_style_text_align(ma_login_status_label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_t *close_btn = button(ma_login_card, "关闭", 180, 496, 200,
+                                     close_ma_login_overlay, NULL);
+        lv_obj_set_height(close_btn, 58);
+    }
+    lv_obj_center(ma_login_card);
+    lv_label_set_text(ma_login_title_label, title);
+    lv_label_set_text(ma_login_status_label, "正在获取登录二维码…");
+    lv_obj_add_flag(ma_login_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(ma_login_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(ma_login_overlay);
+
+    pthread_mutex_lock(&ma_login_mutex);
+    if (ma_login_active) {
+        pthread_mutex_unlock(&ma_login_mutex);
+        return;
+    }
+    ma_login_active = true;
+    ma_login_cancel = false;
+    ma_login_dirty = false;
+    ma_login_has_qr = false;
+    ma_login_succeeded = false;
+    ma_login_auto_close_ms = 0;
+    ma_login_qr_path[0] = '\0';
+    snprintf(ma_login_domain, sizeof(ma_login_domain), "%s", domain);
+    snprintf(ma_login_method, sizeof(ma_login_method), "%s", method ? method : "");
+    pthread_mutex_unlock(&ma_login_mutex);
+
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, ma_login_worker, NULL) == 0)
+        pthread_detach(tid);
+}
+
+static void open_qq_wx_login_clicked(lv_event_t *e) {
+    (void)e;
+    open_ma_login_modal("qqmusic", "wx", "微信扫码登录 QQ 音乐");
+}
+static void open_qq_qq_login_clicked(lv_event_t *e) {
+    (void)e;
+    open_ma_login_modal("qqmusic", "qq", "QQ 扫码登录 QQ 音乐");
+}
+static void open_netease_login_clicked(lv_event_t *e) {
+    (void)e;
+    open_ma_login_modal("neteasecloudmusic", "", "网易云 App 扫码登录");
+}
+
+static void refresh_ma_login_overlay(void) {
+    if (!ma_login_overlay || lv_obj_has_flag(ma_login_overlay, LV_OBJ_FLAG_HIDDEN))
+        return;
+    if (ma_login_auto_close_ms && monotonic_ms() >= ma_login_auto_close_ms) {
+        ma_login_auto_close_ms = 0;
+        lv_obj_add_flag(ma_login_overlay, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    bool dirty = false, has_qr = false, succeeded = false;
+    char qr_path[160] = {0}, text[160] = {0};
+    pthread_mutex_lock(&ma_login_mutex);
+    dirty = ma_login_dirty;
+    if (dirty) {
+        ma_login_dirty = false;
+        has_qr = ma_login_has_qr;
+        succeeded = ma_login_succeeded;
+        snprintf(qr_path, sizeof(qr_path), "%s", ma_login_qr_path);
+        snprintf(text, sizeof(text), "%s", ma_login_status_text);
+    }
+    pthread_mutex_unlock(&ma_login_mutex);
+    if (!dirty) return;
+    if (text[0] && ma_login_status_label) {
+        lv_label_set_text(ma_login_status_label, text);
+        bool is_err = strstr(text, "失败") || strstr(text, "取消") || strstr(text, "超限");
+        lv_obj_set_style_text_color(ma_login_status_label,
+            lv_color_hex(is_err ? 0xf0a060 : 0x82c6b0), 0);
+    }
+    if (succeeded)
+        ma_login_auto_close_ms = monotonic_ms() + 1500ULL;
+    if (has_qr && qr_path[0] && ma_login_qr_canvas) {
+        if (load_music_cover_from_path(qr_path, ma_login_qr_pixels,
+                                       MA_LOGIN_QR_SIZE, MA_LOGIN_QR_SIZE)) {
+            lv_canvas_set_buffer(ma_login_qr_canvas, ma_login_qr_pixels,
+                                 MA_LOGIN_QR_SIZE, MA_LOGIN_QR_SIZE,
+                                 LV_IMG_CF_TRUE_COLOR_ALPHA);
+            lv_obj_clear_flag(ma_login_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_invalidate(ma_login_qr_canvas);
+        }
+    }
+}
+
+static void refresh_settings_ma_admin(uint64_t now_ms) {
+    if (!settings_ma_admin_label) return;
+    if (settings_ma_admin_checked_ms && now_ms - settings_ma_admin_checked_ms < 3000)
+        return;
+    settings_ma_admin_checked_ms = now_ms;
+    const char *path = getenv("XR_UI_MA_ADMIN_FILE");
+    if (!path || !*path) path = "/data/xiaorui/snapcast/music-state/ma-admin-display.txt";
+    char user[64] = {0}, pass[96] = {0}, text[240] = {0};
+    FILE *file = fopen(path, "r");
+    if (file) {
+        if (fgets(user, sizeof(user), file) && fgets(pass, sizeof(pass), file)) {
+            user[strcspn(user, "\r\n")] = '\0';
+            pass[strcspn(pass, "\r\n")] = '\0';
+            if (user[0] && pass[0])
+                snprintf(text, sizeof(text),
+                         "MA 管理账号：%s    密码：%s", user, pass);
+        }
+        fclose(file);
+    }
+    if (strcmp(lv_label_get_text(settings_ma_admin_label), text))
+        lv_label_set_text(settings_ma_admin_label, text);
+}
+
 static void refresh_settings_ma(uint64_t now_ms) {
     if (!settings_ma_status) return;
+    refresh_settings_ma_admin(now_ms);
     pthread_mutex_lock(&music_ma_cache_mutex);
     bool online = music_ma_status_cache_ready &&
                   now_ms - music_ma_cache_updated_ms <= 6000;
@@ -3033,43 +3494,65 @@ static void build_settings(lv_obj_t *screen) {
     pairing_set_layout(false);
     (void)pairing_refresh_button;
 
-    settings_ma_card = panel(settings_page, 64, 560, 952, 360, 0x232c3e, 28);
+    settings_ma_card = panel(settings_page, 64, 560, 952, 430, 0x232c3e, 28);
     accent_card(settings_ma_card, 0xf0b36f);
-    label(settings_ma_card, "Music Assistant", 40, 24, 850,
+    label(settings_ma_card, "音乐账号与曲库", 36, 22, 320,
           title_font.font, 0xf1d2a1);
+    settings_ma_status = label(settings_ma_card, "正在检查板端服务…", 356, 28,
+                               500, body_font.font, 0x82c6b0);
+    qq_wx_login_button = button(settings_ma_card, "QQ音乐(微信)", 36, 82, 260,
+                                open_qq_wx_login_clicked, NULL);
+    lv_obj_set_height(qq_wx_login_button, 64);
+    lv_obj_set_style_bg_color(qq_wx_login_button, lv_color_hex(0x1f4b3a), 0);
+    lv_obj_set_style_border_color(qq_wx_login_button, lv_color_hex(0x52c48c), 0);
+    qq_qq_login_button = button(settings_ma_card, "QQ音乐(QQ)", 312, 82, 260,
+                                open_qq_qq_login_clicked, NULL);
+    lv_obj_set_height(qq_qq_login_button, 64);
+    lv_obj_set_style_bg_color(qq_qq_login_button, lv_color_hex(0x1f3d58), 0);
+    lv_obj_set_style_border_color(qq_qq_login_button, lv_color_hex(0x69b4f0), 0);
+    netease_login_button = button(settings_ma_card, "网易云音乐", 588, 82, 260,
+                                  open_netease_login_clicked, NULL);
+    lv_obj_set_height(netease_login_button, 64);
+    lv_obj_set_style_bg_color(netease_login_button, lv_color_hex(0x52252a), 0);
+    lv_obj_set_style_border_color(netease_login_button, lv_color_hex(0xe57373), 0);
     settings_ma_qr_canvas = lv_canvas_create(settings_ma_card);
     lv_canvas_set_buffer(settings_ma_qr_canvas, settings_ma_qr_pixels,
                          SETTINGS_MA_QR_SIZE, SETTINGS_MA_QR_SIZE,
                          LV_IMG_CF_TRUE_COLOR);
-    lv_obj_set_pos(settings_ma_qr_canvas, 40, 88);
+    lv_obj_set_pos(settings_ma_qr_canvas, 36, 174);
     lv_obj_add_flag(settings_ma_qr_canvas, LV_OBJ_FLAG_HIDDEN);
-    settings_ma_status = label(settings_ma_card, "正在检查板端服务…", 290, 84,
-                               620, body_font.font, 0x82c6b0);
     label(settings_ma_card,
-          "手机扫码打开 MA 网页曲库与音乐源管理，\n"
-          "请让手机和小瑞连接同一局域网。",
-          290, 140, 620, tag_font, 0xa9b5c5);
+          "专业用户可扫码免密进入 MA 后台，\n"
+          "管理更多音乐源与曲库（需同局域网）。",
+          278, 178, 580, tag_font, 0xa9b5c5);
     settings_ma_url_label = label(settings_ma_card, "等待服务和局域网就绪…",
-                                   290, 246, 620, tag_font, 0xf0b36f);
+                                   278, 266, 580, tag_font, 0xf0b36f);
+    settings_ma_admin_label = label(settings_ma_card, "", 278, 330, 580,
+                                     tag_font, 0xf1d2a1);
     refresh_settings_ma(monotonic_ms());
 
-    lv_obj_t *details = panel(settings_page, 64, 1580, 952, 550, 0x1b2939, 28);
+    lv_obj_t *details = panel(settings_page, 64, 1580, 952, 460, 0x1b2939, 28);
     settings_device_card = details;
     accent_card(details, 0xb59ce8);
-    settings_dev_title = label(details, "设备与维护", 40, 38, 800, title_font.font, 0xdce5e4);
+    settings_dev_title = label(details, "设备与网络", 40, 32, 800, title_font.font, 0xdce5e4);
     settings_dev_net_cap = label(details, "网络连接", 40, 110, 280, body_font.font, 0x8ca5aa);
     settings_network_status = label(details, "正在检查网络…", 320, 110, 560, body_font.font, 0x82c6b0);
     settings_dev_svc_cap = label(details, "语音服务", 40, 180, 280, body_font.font, 0x8ca5aa);
     service_label = label(details, "未连接", 320, 180, 560, body_font.font, 0x82c6b0);
     settings_dev_state_cap = label(details, "语音状态", 40, 245, 280, body_font.font, 0x8ca5aa);
     detail_volume = label(details, "--", 320, 245, 560, body_font.font, 0x82c6b0);
-    diagnostics_toggle = button(details, "显示运行信息", 40, 312, 360,
-                                toggle_diagnostics, NULL);
-    lv_obj_set_height(diagnostics_toggle, 72);
+    wifi_settings_button = button(details, "Wi-Fi 设置", 40, 312, 276,
+                                  open_wifi_overlay_clicked, NULL);
+    lv_obj_set_height(wifi_settings_button, 72);
+    lv_obj_set_style_bg_color(wifi_settings_button, lv_color_hex(0x224852), 0);
+    lv_obj_set_style_border_color(wifi_settings_button, lv_color_hex(0x69d4c2), 0);
     orientation_toggle = button(details,
                                 xr_display_is_landscape() ? "切换竖屏" : "切换横屏",
-                                424, 312, 360, toggle_orientation, NULL);
+                                338, 312, 276, toggle_orientation, NULL);
     lv_obj_set_height(orientation_toggle, 72);
+    diagnostics_toggle = button(details, "运行信息", 636, 312, 276,
+                                toggle_diagnostics, NULL);
+    lv_obj_add_flag(diagnostics_toggle, LV_OBJ_FLAG_HIDDEN);
     memory_caption = label(details, "界面内存", 40, 394, 280, body_font.font, 0x8ca5aa);
     memory_label = label(details, "--", 320, 394, 560, body_font.font, 0x82c6b0);
     /* 将技术指标收在可选详情中，普通使用时设置页只显示服务状态。 */
@@ -3090,6 +3573,8 @@ static void build_settings(lv_obj_t *screen) {
     exit_caption = lv_obj_get_child(exit, 0);
     settings_exit_hint = label(settings_page, "退出后回到系统界面，语音服务与 NPU 一并释放。",
           76, 2370, 900, body_font.font, 0x8ca5aa);
+    lv_obj_add_flag(settings_exit_button, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(settings_exit_hint, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(settings_page, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -3255,6 +3740,21 @@ static void build_music_page(lv_obj_t *screen) {
     music_next_icon = create_transport_icon(music_next_button,
         music_next_icon_pixels, 58, 15);
     update_music_transport_icons();
+
+    music_shuffle_button = button(music_page, "随机", 44, 1262, 128,
+                                  music_shuffle_clicked, NULL);
+    lv_obj_set_height(music_shuffle_button, 56);
+    lv_obj_set_style_radius(music_shuffle_button, 22, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(music_shuffle_button, 0), body_font.font, 0);
+    lv_obj_add_flag(music_shuffle_button, LV_OBJ_FLAG_HIDDEN);
+
+    music_repeat_button = button(music_page, "顺序", 908, 1262, 128,
+                                 music_repeat_clicked, NULL);
+    lv_obj_set_height(music_repeat_button, 56);
+    lv_obj_set_style_radius(music_repeat_button, 22, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(music_repeat_button, 0), body_font.font, 0);
+    lv_obj_add_flag(music_repeat_button, LV_OBJ_FLAG_HIDDEN);
+    update_music_mode_buttons();
     lv_obj_t *output_card = panel(music_page, 38, 1430, 1004, 108,
                                   0x202a3d, 28);
     music_output_card = output_card;
@@ -3483,6 +3983,46 @@ static void layout_standby(void) {
     lv_obj_set_width(standby_media_label, W - 160);
     lv_obj_set_pos(standby_hint_label, 40, H - 88);
     lv_obj_set_width(standby_hint_label, W - 80);
+    if (standby_night_btn) {
+        lv_obj_set_pos(standby_night_btn, W - 176, 36);
+        lv_obj_set_size(standby_night_btn, 140, 52);
+    }
+}
+
+static bool standby_is_night_mode(int hour) {
+    if (standby_night_override >= 0)
+        return standby_night_override != 0;
+    return hour >= 22 || hour < 7;
+}
+
+static void apply_standby_palette(bool night) {
+    if (!standby_overlay) return;
+    lv_obj_set_style_bg_color(standby_overlay, lv_color_hex(night ? 0x020408 : 0x070c14), 0);
+    lv_obj_set_style_bg_grad_color(standby_overlay, lv_color_hex(night ? 0x050910 : 0x0f1928), 0);
+    lv_obj_set_style_text_color(standby_clock_label, lv_color_hex(night ? 0x7d6c56 : 0xf4f2eb), 0);
+    lv_obj_set_style_text_color(standby_date_label, lv_color_hex(night ? 0x4b6360 : 0x8fe3c3), 0);
+    lv_obj_set_style_bg_color(standby_divider, lv_color_hex(night ? 0x22363d : 0x3b6e78), 0);
+    lv_obj_set_style_text_color(standby_media_label, lv_color_hex(night ? 0x52616a : 0xc7d5dd), 0);
+    lv_obj_set_style_text_color(standby_hint_label, lv_color_hex(night ? 0x2f3c45 : 0x5c7280), 0);
+    if (standby_night_btn) {
+        lv_obj_set_style_bg_color(standby_night_btn, lv_color_hex(night ? 0x101722 : 0x182536), 0);
+        lv_obj_set_style_border_color(standby_night_btn, lv_color_hex(night ? 0x3b3528 : 0x33475c), 0);
+        lv_obj_t *lbl = lv_obj_get_child(standby_night_btn, 0);
+        if (lbl) {
+            lv_label_set_text(lbl, night ? "🌙 夜间" : "☀ 正常");
+            lv_obj_set_style_text_color(lbl, lv_color_hex(night ? 0x9c886b : 0x9db4bd), 0);
+        }
+    }
+}
+
+static void toggle_standby_night(lv_event_t *event) {
+    lv_event_stop_bubbling(event);
+    time_t now = time(NULL);
+    struct tm local;
+    int hour = localtime_r(&now, &local) ? local.tm_hour : 12;
+    bool next = !standby_is_night_mode(hour);
+    standby_night_override = next ? 1 : 0;
+    apply_standby_palette(next);
 }
 
 static void refresh_standby(void) {
@@ -3500,6 +4040,7 @@ static void refresh_standby(void) {
         snprintf(dt, sizeof(dt), "%d月%d日  星期%s",
                  local.tm_mon + 1, local.tm_mday, weekdays[local.tm_wday]);
         lv_label_set_text(standby_date_label, dt);
+        apply_standby_palette(standby_is_night_mode(local.tm_hour));
     }
     const char *media = (home_playing_title &&
                          strcmp(lv_label_get_text(home_playing_title), "还没有选择歌曲") != 0)
@@ -3560,7 +4101,504 @@ static void build_standby_overlay(lv_obj_t *screen) {
     standby_hint_label = label(standby_overlay, "轻点屏幕返回主界面", 40, 980, 1000,
                                tag_font, 0x5c7280);
     lv_obj_set_style_text_align(standby_hint_label, LV_TEXT_ALIGN_CENTER, 0);
+    standby_night_btn = button(standby_overlay, "☀ 正常", 0, 36, 140,
+                               toggle_standby_night, NULL);
+    lv_obj_set_height(standby_night_btn, 52);
+    lv_obj_set_style_radius(standby_night_btn, 22, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(standby_night_btn, 0), tag_font, 0);
     layout_standby();
+}
+
+static void wifi_start_scan_async(void);
+static void wifi_start_connect_async(const char *ssid, const char *password);
+static void wifi_show_list_view(void);
+
+typedef struct {
+    char ssid[96];
+    char password[96];
+} wifi_connect_job_t;
+
+static void *wifi_scan_worker(void *arg) {
+    (void)arg;
+    xr_wifi_network_t nets[XR_WIFI_NETWORK_CAP];
+    unsigned long cnt = 0;
+    char err[XR_MUSIC_TEXT_CAP] = {0};
+    xr_wifi_status_t st = {0};
+    bool st_ok = (xr_wifi_client_status(&st) == 0);
+    int rc = xr_wifi_client_scan(nets, XR_WIFI_NETWORK_CAP, &cnt, err, sizeof(err));
+    pthread_mutex_lock(&wifi_async_mutex);
+    wifi_status_cache = st;
+    wifi_status_cache_ok = st_ok;
+    wifi_scan_rc = rc;
+    wifi_scan_buf_count = (rc == 0) ? cnt : 0;
+    if (rc == 0 && cnt > 0)
+        memcpy(wifi_scan_buf, nets, cnt * sizeof(nets[0]));
+    snprintf(wifi_scan_err, sizeof(wifi_scan_err), "%s", err);
+    wifi_scan_busy = false;
+    wifi_scan_done = true;
+    pthread_mutex_unlock(&wifi_async_mutex);
+    return NULL;
+}
+
+static void wifi_start_scan_async(void) {
+    pthread_mutex_lock(&wifi_async_mutex);
+    if (wifi_scan_busy) {
+        pthread_mutex_unlock(&wifi_async_mutex);
+        return;
+    }
+    wifi_scan_busy = true;
+    wifi_scan_done = false;
+    pthread_mutex_unlock(&wifi_async_mutex);
+    if (wifi_modal_status)
+        lv_label_set_text(wifi_modal_status, "正在扫描附近 Wi-Fi…");
+    if (wifi_scan_btn)
+        lv_obj_add_state(wifi_scan_btn, LV_STATE_DISABLED);
+    pthread_t th;
+    if (pthread_create(&th, NULL, wifi_scan_worker, NULL) == 0) {
+        pthread_detach(th);
+    } else {
+        pthread_mutex_lock(&wifi_async_mutex);
+        wifi_scan_busy = false;
+        pthread_mutex_unlock(&wifi_async_mutex);
+        if (wifi_scan_btn)
+            lv_obj_clear_state(wifi_scan_btn, LV_STATE_DISABLED);
+    }
+}
+
+static void *wifi_connect_worker(void *arg) {
+    wifi_connect_job_t *job = arg;
+    char resp[XR_MUSIC_TEXT_CAP] = {0};
+    int rc = xr_wifi_client_connect(job->ssid, job->password, resp, sizeof(resp));
+    xr_wifi_status_t st = {0};
+    bool st_ok = (xr_wifi_client_status(&st) == 0);
+    pthread_mutex_lock(&wifi_async_mutex);
+    wifi_connect_rc = rc;
+    snprintf(wifi_connect_msg, sizeof(wifi_connect_msg), "%s",
+             resp[0] ? resp : (rc == 0 ? "Wi-Fi 已连接" : "连接失败，请检查密码或信号"));
+    wifi_status_cache = st;
+    wifi_status_cache_ok = st_ok;
+    wifi_connect_busy = false;
+    wifi_connect_done = true;
+    pthread_mutex_unlock(&wifi_async_mutex);
+    memset(job->password, 0, sizeof(job->password));
+    free(job);
+    return NULL;
+}
+
+static void wifi_start_connect_async(const char *ssid, const char *password) {
+    if (!ssid || !*ssid) return;
+    wifi_connect_job_t *job = calloc(1, sizeof(*job));
+    if (!job) return;
+    snprintf(job->ssid, sizeof(job->ssid), "%s", ssid);
+    snprintf(job->password, sizeof(job->password), "%s", password ? password : "");
+    pthread_mutex_lock(&wifi_async_mutex);
+    if (wifi_connect_busy) {
+        pthread_mutex_unlock(&wifi_async_mutex);
+        memset(job->password, 0, sizeof(job->password));
+        free(job);
+        return;
+    }
+    wifi_connect_busy = true;
+    wifi_connect_done = false;
+    pthread_mutex_unlock(&wifi_async_mutex);
+    if (wifi_pwd_feedback) {
+        lv_label_set_text(wifi_pwd_feedback, "正在连接并获取 IP，请稍候…");
+        lv_obj_set_style_text_color(wifi_pwd_feedback, lv_color_hex(0x8fe3c3), 0);
+    }
+    if (wifi_modal_status)
+        lv_label_set_text(wifi_modal_status, "正在连接 Wi-Fi…");
+    if (wifi_pwd_connect_btn)
+        lv_obj_add_state(wifi_pwd_connect_btn, LV_STATE_DISABLED);
+    pthread_t th;
+    if (pthread_create(&th, NULL, wifi_connect_worker, job) == 0) {
+        pthread_detach(th);
+    } else {
+        pthread_mutex_lock(&wifi_async_mutex);
+        wifi_connect_busy = false;
+        pthread_mutex_unlock(&wifi_async_mutex);
+        memset(job->password, 0, sizeof(job->password));
+        free(job);
+        if (wifi_pwd_connect_btn)
+            lv_obj_clear_state(wifi_pwd_connect_btn, LV_STATE_DISABLED);
+    }
+}
+
+static void wifi_show_list_view(void) {
+    wifi_pwd_visible = false;
+    if (wifi_list_container) lv_obj_clear_flag(wifi_list_container, LV_OBJ_FLAG_HIDDEN);
+    if (wifi_pwd_panel) lv_obj_add_flag(wifi_pwd_panel, LV_OBJ_FLAG_HIDDEN);
+    if (wifi_keyboard) lv_obj_add_flag(wifi_keyboard, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void wifi_show_password_view(const char *ssid) {
+    snprintf(wifi_selected_ssid, sizeof(wifi_selected_ssid), "%s", ssid ? ssid : "");
+    wifi_pwd_visible = true;
+    if (wifi_list_container) lv_obj_add_flag(wifi_list_container, LV_OBJ_FLAG_HIDDEN);
+    if (wifi_pwd_panel) lv_obj_clear_flag(wifi_pwd_panel, LV_OBJ_FLAG_HIDDEN);
+    if (wifi_keyboard) lv_obj_clear_flag(wifi_keyboard, LV_OBJ_FLAG_HIDDEN);
+    if (wifi_pwd_ssid_label) {
+        char heading[160];
+        snprintf(heading, sizeof(heading), "连接 Wi-Fi：%s", wifi_selected_ssid);
+        lv_label_set_text(wifi_pwd_ssid_label, heading);
+    }
+    if (wifi_pwd_textarea) {
+        lv_textarea_set_text(wifi_pwd_textarea, "");
+        lv_textarea_set_password_mode(wifi_pwd_textarea, true);
+    }
+    if (wifi_pwd_eye_btn) {
+        lv_obj_t *cap = lv_obj_get_child(wifi_pwd_eye_btn, 0);
+        if (cap) lv_label_set_text(cap, "显示");
+    }
+    if (wifi_pwd_feedback)
+        lv_label_set_text(wifi_pwd_feedback, "请输入 8 位以上 Wi-Fi 密码");
+    if (wifi_pwd_connect_btn)
+        lv_obj_clear_state(wifi_pwd_connect_btn, LV_STATE_DISABLED);
+}
+
+static void wifi_network_row_clicked(lv_event_t *event) {
+    xr_wifi_network_t *net = lv_event_get_user_data(event);
+    if (!net || net < wifi_networks || net >= wifi_networks + wifi_network_count)
+        return;
+    if (!net->secured) {
+        wifi_start_connect_async(net->ssid, "");
+    } else {
+        wifi_show_password_view(net->ssid);
+    }
+}
+
+static void wifi_rebuild_network_rows(void) {
+    if (!wifi_list_container) return;
+    lv_obj_clean(wifi_list_container);
+    int list_w = (int)lv_obj_get_style_width(wifi_list_container, LV_PART_MAIN);
+    if (list_w < 500) list_w = 880;
+    int row_w = list_w - 12;
+    if (wifi_network_count == 0) {
+        lv_obj_t *empty = label(wifi_list_container,
+                                "暂未扫描到可用 Wi-Fi，请点击右上角「刷新扫描」",
+                                20, 40, row_w - 40, body_font.font, 0x9eb0bc);
+        lv_obj_set_style_text_align(empty, LV_TEXT_ALIGN_CENTER, 0);
+        return;
+    }
+    for (unsigned long i = 0; i < wifi_network_count; ++i) {
+        xr_wifi_network_t *net = &wifi_networks[i];
+        lv_obj_t *row = panel(wifi_list_container, 0, (lv_coord_t)(i * 102),
+                              row_w, 90, net->connected ? 0x1e3c46 : 0x182536, 20);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_border_color(row,
+            lv_color_hex(net->connected ? 0x69d4c2 : 0x2c4054), 0);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_color(row, lv_color_hex(0x2a4054), LV_STATE_PRESSED);
+        lv_obj_add_event_cb(row, wifi_network_row_clicked, LV_EVENT_CLICKED, net);
+
+        int text_w = row_w - 300;
+        if (text_w < 200) text_w = 200;
+        lv_obj_t *ssid_lbl = label(row, net->ssid, 24, 14, text_w,
+                                   title_font.font, 0xf2f0e8);
+        lv_label_set_long_mode(ssid_lbl, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(ssid_lbl, text_w);
+
+        const char *sig_txt = net->rssi >= -55 ? "信号强"
+                            : (net->rssi >= -70 ? "信号良" : "信号弱");
+        char sub[64];
+        snprintf(sub, sizeof(sub), "%s (%ddBm)  ·  %s",
+                 sig_txt, net->rssi, net->secured ? "WPA 加密" : "开放网络");
+        label(row, sub, 24, 52, text_w, tag_font, 0x92a8b4);
+
+        lv_obj_t *pill = panel(row, row_w - 156, 23, 134, 44,
+                               net->connected ? 0x254d47 : 0x223346,
+                               LV_RADIUS_CIRCLE);
+        lv_obj_set_style_border_width(pill, 1, 0);
+        lv_obj_set_style_border_color(pill,
+            lv_color_hex(net->connected ? 0x69d4c2 : 0x45607a), 0);
+        lv_obj_t *plbl = label(pill, net->connected ? "✓ 已连接" : "连接",
+                               0, 5, 134, tag_font,
+                               net->connected ? 0x8fe3c3 : 0xdce5e4);
+        lv_obj_set_style_text_align(plbl, LV_TEXT_ALIGN_CENTER, 0);
+    }
+}
+
+static void wifi_close_clicked(lv_event_t *event) {
+    (void)event;
+    wifi_overlay_visible = false;
+    wifi_show_list_view();
+    if (wifi_overlay) lv_obj_add_flag(wifi_overlay, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void wifi_scan_btn_clicked(lv_event_t *event) {
+    (void)event;
+    wifi_show_list_view();
+    wifi_start_scan_async();
+}
+
+static void wifi_pwd_back_clicked(lv_event_t *event) {
+    (void)event;
+    wifi_show_list_view();
+}
+
+static void wifi_pwd_eye_clicked(lv_event_t *event) {
+    (void)event;
+    if (!wifi_pwd_textarea) return;
+    bool cur = lv_textarea_get_password_mode(wifi_pwd_textarea);
+    lv_textarea_set_password_mode(wifi_pwd_textarea, !cur);
+    if (wifi_pwd_eye_btn) {
+        lv_obj_t *cap = lv_obj_get_child(wifi_pwd_eye_btn, 0);
+        if (cap) lv_label_set_text(cap, cur ? "隐藏" : "显示");
+    }
+}
+
+static void wifi_pwd_connect_clicked(lv_event_t *event) {
+    (void)event;
+    const char *pwd = wifi_pwd_textarea ? lv_textarea_get_text(wifi_pwd_textarea) : "";
+    if (!pwd || strlen(pwd) < 8) {
+        if (wifi_pwd_feedback) {
+            lv_label_set_text(wifi_pwd_feedback, "密码长度至少需要 8 位");
+            lv_obj_set_style_text_color(wifi_pwd_feedback, lv_color_hex(0xf07b82), 0);
+        }
+        return;
+    }
+    wifi_start_connect_async(wifi_selected_ssid, pwd);
+}
+
+static void wifi_keyboard_event(lv_event_t *event) {
+    lv_event_code_t code = lv_event_get_code(event);
+    if (code == LV_EVENT_READY) {
+        wifi_pwd_connect_clicked(NULL);
+    } else if (code == LV_EVENT_CANCEL) {
+        wifi_show_list_view();
+    }
+}
+
+static void layout_wifi_overlay(void) {
+    if (!wifi_overlay || !wifi_modal) return;
+    int W = xr_display_width();
+    int H = xr_display_height();
+    bool landscape = xr_display_is_landscape();
+    lv_obj_set_pos(wifi_overlay, 0, 0);
+    lv_obj_set_size(wifi_overlay, W, H);
+
+    int mw = landscape ? (W - 220) : (W - 72);
+    int mh = landscape ? (H - 96) : (H - 220);
+    int mx = (W - mw) / 2;
+    int my = (H - mh) / 2;
+    lv_obj_set_pos(wifi_modal, mx, my);
+    lv_obj_set_size(wifi_modal, mw, mh);
+
+    lv_obj_set_pos(wifi_modal_title, 36, 26);
+    lv_obj_set_pos(wifi_modal_status, 36, 74);
+    lv_obj_set_width(wifi_modal_status, mw - 380);
+    lv_obj_set_pos(wifi_scan_btn, mw - 320, 26);
+    lv_obj_set_size(wifi_scan_btn, 152, 60);
+    lv_obj_set_pos(wifi_close_btn, mw - 152, 26);
+    lv_obj_set_size(wifi_close_btn, 120, 60);
+
+    int content_y = 124;
+    int content_w = mw - 72;
+    int content_h = mh - content_y - 28;
+    lv_obj_set_pos(wifi_list_container, 36, content_y);
+    lv_obj_set_size(wifi_list_container, content_w, content_h);
+
+    int kb_h = landscape ? 360 : 440;
+    int pwd_h = content_h - kb_h - 16;
+    if (pwd_h < 220) pwd_h = 220;
+    lv_obj_set_pos(wifi_pwd_panel, 36, content_y);
+    lv_obj_set_size(wifi_pwd_panel, content_w, pwd_h);
+    lv_obj_set_pos(wifi_pwd_ssid_label, 24, 18);
+    lv_obj_set_width(wifi_pwd_ssid_label, content_w - 48);
+    lv_obj_set_pos(wifi_pwd_textarea, 24, 68);
+    lv_obj_set_size(wifi_pwd_textarea, content_w - 172, 68);
+    lv_obj_set_pos(wifi_pwd_eye_btn, content_w - 136, 72);
+    lv_obj_set_size(wifi_pwd_eye_btn, 112, 60);
+    lv_obj_set_pos(wifi_pwd_feedback, 24, 146);
+    lv_obj_set_width(wifi_pwd_feedback, content_w - 48);
+    lv_obj_set_pos(wifi_pwd_back_btn, 24, pwd_h - 74);
+    lv_obj_set_size(wifi_pwd_back_btn, 180, 60);
+    lv_obj_set_pos(wifi_pwd_connect_btn, content_w - 224, pwd_h - 74);
+    lv_obj_set_size(wifi_pwd_connect_btn, 200, 60);
+
+    lv_obj_set_align(wifi_keyboard, LV_ALIGN_TOP_LEFT);
+    lv_obj_set_pos(wifi_keyboard, 20, mh - kb_h - 18);
+    lv_obj_set_size(wifi_keyboard, mw - 40, kb_h);
+}
+
+static void open_wifi_overlay_clicked(lv_event_t *event) {
+    (void)event;
+    if (!wifi_overlay) return;
+    wifi_overlay_visible = true;
+    layout_wifi_overlay();
+    wifi_show_list_view();
+    lv_obj_clear_flag(wifi_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(wifi_overlay);
+    wifi_start_scan_async();
+}
+
+static void poll_wifi_async(void) {
+    bool scan_finished = false;
+    int scan_rc = -1;
+    unsigned long scan_cnt = 0;
+    xr_wifi_network_t scan_copy[XR_WIFI_NETWORK_CAP];
+    char scan_err[XR_MUSIC_TEXT_CAP] = {0};
+    xr_wifi_status_t st_copy = {0};
+    bool st_ok = false;
+
+    bool conn_finished = false;
+    int conn_rc = -1;
+    char conn_msg[XR_MUSIC_TEXT_CAP] = {0};
+
+    pthread_mutex_lock(&wifi_async_mutex);
+    if (wifi_scan_done) {
+        scan_finished = true;
+        wifi_scan_done = false;
+        scan_rc = wifi_scan_rc;
+        scan_cnt = wifi_scan_buf_count;
+        if (scan_cnt > 0)
+            memcpy(scan_copy, wifi_scan_buf, scan_cnt * sizeof(scan_copy[0]));
+        snprintf(scan_err, sizeof(scan_err), "%s", wifi_scan_err);
+        st_copy = wifi_status_cache;
+        st_ok = wifi_status_cache_ok;
+    }
+    if (wifi_connect_done) {
+        conn_finished = true;
+        wifi_connect_done = false;
+        conn_rc = wifi_connect_rc;
+        snprintf(conn_msg, sizeof(conn_msg), "%s", wifi_connect_msg);
+        st_copy = wifi_status_cache;
+        st_ok = wifi_status_cache_ok;
+    }
+    pthread_mutex_unlock(&wifi_async_mutex);
+
+    if (scan_finished) {
+        if (wifi_scan_btn)
+            lv_obj_clear_state(wifi_scan_btn, LV_STATE_DISABLED);
+        if (scan_rc == 0) {
+            wifi_network_count = scan_cnt;
+            if (scan_cnt > 0)
+                memcpy(wifi_networks, scan_copy, scan_cnt * sizeof(wifi_networks[0]));
+            if (wifi_modal_status) {
+                char line[192];
+                if (st_ok && st_copy.connected && st_copy.ssid[0])
+                    snprintf(line, sizeof(line), "已连接：%s  ·  %s", st_copy.ssid, st_copy.ip);
+                else
+                    snprintf(line, sizeof(line), "已发现 %lu 个可用 Wi-Fi，点击选择连接", scan_cnt);
+                lv_label_set_text(wifi_modal_status, line);
+            }
+            wifi_rebuild_network_rows();
+        } else {
+            wifi_network_count = 0;
+            if (wifi_modal_status)
+                lv_label_set_text(wifi_modal_status,
+                                  scan_err[0] ? scan_err : "扫描 Wi-Fi 失败，请检查无线网卡");
+            wifi_rebuild_network_rows();
+        }
+    }
+
+    if (conn_finished) {
+        if (wifi_pwd_connect_btn)
+            lv_obj_clear_state(wifi_pwd_connect_btn, LV_STATE_DISABLED);
+        if (wifi_pwd_feedback) {
+            lv_label_set_text(wifi_pwd_feedback, conn_msg);
+            lv_obj_set_style_text_color(wifi_pwd_feedback,
+                lv_color_hex(conn_rc == 0 ? 0x69d4c2 : 0xf07b82), 0);
+        }
+        if (wifi_modal_status)
+            lv_label_set_text(wifi_modal_status, conn_msg);
+        if (conn_rc == 0) {
+            wifi_show_list_view();
+            wifi_start_scan_async();
+        }
+    }
+}
+
+static void build_wifi_overlay(lv_obj_t *screen) {
+    wifi_overlay = panel(screen, 0, 0, xr_display_width(), xr_display_height(),
+                         0x050910, 0);
+    lv_obj_set_style_bg_opa(wifi_overlay, LV_OPA_80, 0);
+    lv_obj_add_flag(wifi_overlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(wifi_overlay, LV_OBJ_FLAG_HIDDEN);
+
+    wifi_modal = panel(wifi_overlay, 60, 60, 960, 960, 0x131e2c, 28);
+    lv_obj_set_style_border_width(wifi_modal, 2, 0);
+    lv_obj_set_style_border_color(wifi_modal, lv_color_hex(0x3a5a75), 0);
+
+    wifi_modal_title = label(wifi_modal, "Wi-Fi 网络设置", 36, 26, 420,
+                             title_font.font, 0xf2f0e8);
+    wifi_modal_status = label(wifi_modal, "点击「刷新扫描」搜索附近热点", 36, 74, 520,
+                              body_font.font, 0x8fe3c3);
+    lv_label_set_long_mode(wifi_modal_status, LV_LABEL_LONG_DOT);
+
+    wifi_scan_btn = button(wifi_modal, "刷新扫描", 640, 26, 152,
+                           wifi_scan_btn_clicked, NULL);
+    lv_obj_set_height(wifi_scan_btn, 60);
+    lv_obj_set_style_radius(wifi_scan_btn, 20, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(wifi_scan_btn, 0), body_font.font, 0);
+
+    wifi_close_btn = button(wifi_modal, "关闭", 808, 26, 120,
+                            wifi_close_clicked, NULL);
+    lv_obj_set_height(wifi_close_btn, 60);
+    lv_obj_set_style_radius(wifi_close_btn, 20, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(wifi_close_btn, 0), body_font.font, 0);
+
+    wifi_list_container = lv_obj_create(wifi_modal);
+    lv_obj_remove_style_all(wifi_list_container);
+    lv_obj_set_style_bg_opa(wifi_list_container, LV_OPA_TRANSP, 0);
+    lv_obj_set_scrollbar_mode(wifi_list_container, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_scroll_dir(wifi_list_container, LV_DIR_VER);
+    lv_obj_clear_flag(wifi_list_container, LV_OBJ_FLAG_SCROLL_ELASTIC);
+
+    wifi_pwd_panel = panel(wifi_modal, 36, 124, 888, 280, 0x1a2838, 22);
+    lv_obj_set_style_border_width(wifi_pwd_panel, 1, 0);
+    lv_obj_set_style_border_color(wifi_pwd_panel, lv_color_hex(0x365068), 0);
+    lv_obj_add_flag(wifi_pwd_panel, LV_OBJ_FLAG_HIDDEN);
+
+    wifi_pwd_ssid_label = label(wifi_pwd_panel, "连接 Wi-Fi", 24, 18, 800,
+                                title_font.font, 0xf2f0e8);
+    wifi_pwd_textarea = lv_textarea_create(wifi_pwd_panel);
+    lv_textarea_set_one_line(wifi_pwd_textarea, true);
+    lv_textarea_set_password_mode(wifi_pwd_textarea, true);
+    lv_textarea_set_max_length(wifi_pwd_textarea, 63);
+    lv_textarea_set_placeholder_text(wifi_pwd_textarea, "请输入 Wi-Fi 密码…");
+    lv_obj_set_style_bg_color(wifi_pwd_textarea, lv_color_hex(0x0f1824), 0);
+    lv_obj_set_style_text_color(wifi_pwd_textarea, lv_color_hex(0xf4f2eb), 0);
+    lv_obj_set_style_border_color(wifi_pwd_textarea, lv_color_hex(0x69d4c2), 0);
+    lv_obj_set_style_border_width(wifi_pwd_textarea, 2, 0);
+    lv_obj_set_style_radius(wifi_pwd_textarea, 16, 0);
+    lv_obj_set_style_text_font(wifi_pwd_textarea, title_font.font, 0);
+
+    wifi_pwd_eye_btn = button(wifi_pwd_panel, "显示", 740, 72, 112,
+                              wifi_pwd_eye_clicked, NULL);
+    lv_obj_set_height(wifi_pwd_eye_btn, 60);
+    lv_obj_set_style_radius(wifi_pwd_eye_btn, 18, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(wifi_pwd_eye_btn, 0), body_font.font, 0);
+
+    wifi_pwd_feedback = label(wifi_pwd_panel, "请输入 8 位以上 Wi-Fi 密码",
+                              24, 146, 800, body_font.font, 0x9eb0bc);
+
+    wifi_pwd_back_btn = button(wifi_pwd_panel, "← 返回列表", 24, 200, 180,
+                               wifi_pwd_back_clicked, NULL);
+    lv_obj_set_height(wifi_pwd_back_btn, 60);
+    lv_obj_set_style_radius(wifi_pwd_back_btn, 20, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(wifi_pwd_back_btn, 0), body_font.font, 0);
+
+    wifi_pwd_connect_btn = button(wifi_pwd_panel, "连接 Wi-Fi", 664, 200, 200,
+                                  wifi_pwd_connect_clicked, NULL);
+    lv_obj_set_height(wifi_pwd_connect_btn, 60);
+    lv_obj_set_style_radius(wifi_pwd_connect_btn, 20, 0);
+    lv_obj_set_style_bg_color(wifi_pwd_connect_btn, lv_color_hex(0x254d47), 0);
+    lv_obj_set_style_border_color(wifi_pwd_connect_btn, lv_color_hex(0x69d4c2), 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(wifi_pwd_connect_btn, 0), body_font.font, 0);
+
+    wifi_keyboard = lv_keyboard_create(wifi_modal);
+    lv_keyboard_set_textarea(wifi_keyboard, wifi_pwd_textarea);
+    lv_obj_set_style_bg_color(wifi_keyboard, lv_color_hex(0x0f1824), 0);
+    lv_obj_set_style_radius(wifi_keyboard, 18, 0);
+    lv_obj_set_style_bg_color(wifi_keyboard, lv_color_hex(0x1f3044), LV_PART_ITEMS);
+    lv_obj_set_style_text_color(wifi_keyboard, lv_color_hex(0xf2f0e8), LV_PART_ITEMS);
+    lv_obj_set_style_text_font(wifi_keyboard, &lv_font_montserrat_28, LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(wifi_keyboard, lv_color_hex(0x2e5866),
+                              LV_PART_ITEMS | LV_STATE_PRESSED);
+    lv_obj_add_event_cb(wifi_keyboard, wifi_keyboard_event, LV_EVENT_ALL, NULL);
+    lv_obj_add_flag(wifi_keyboard, LV_OBJ_FLAG_HIDDEN);
+
+    layout_wifi_overlay();
 }
 
 static void build_ui(void) {
@@ -3625,6 +4663,7 @@ static void build_ui(void) {
                             LV_EVENT_CLICKED, index == 2 ? (void *)1 : NULL);
     }
     build_standby_overlay(screen);
+    build_wifi_overlay(screen);
     apply_layout();
     set_active_navigation(0);
 }
@@ -3783,6 +4822,14 @@ static void apply_layout(void) {
         lv_obj_set_pos(music_previous_button, 190, 1224);
         lv_obj_set_pos(music_toggle_button, 462, 1197);
         lv_obj_set_pos(music_next_button, 710, 1224);
+        if (music_shuffle_button) {
+            lv_obj_set_pos(music_shuffle_button, 44, 1262);
+            lv_obj_set_size(music_shuffle_button, 128, 56);
+        }
+        if (music_repeat_button) {
+            lv_obj_set_pos(music_repeat_button, 908, 1262);
+            lv_obj_set_size(music_repeat_button, 128, 56);
+        }
         lv_obj_set_pos(music_output_card, 38, 1430);
         lv_obj_set_size(music_output_card, 1004, 108);
         lv_obj_set_pos(music_volume_label, 56, 1586);
@@ -3833,14 +4880,18 @@ static void apply_layout(void) {
         lv_obj_set_pos(service_label, 320, 180);
         lv_obj_set_pos(settings_dev_state_cap, 40, 245);
         lv_obj_set_pos(detail_volume, 320, 245);
-        lv_obj_set_pos(diagnostics_toggle, 40, 312);
-        lv_obj_set_size(diagnostics_toggle, 360, 72);
+        if (wifi_settings_button) {
+            lv_obj_set_pos(wifi_settings_button, 40, 312);
+            lv_obj_set_size(wifi_settings_button, 276, 72);
+        }
         if (orientation_toggle) {
-            lv_obj_set_pos(orientation_toggle, 424, 312);
-            lv_obj_set_size(orientation_toggle, 360, 72);
+            lv_obj_set_pos(orientation_toggle, 338, 312);
+            lv_obj_set_size(orientation_toggle, 276, 72);
             lv_obj_t *cap = lv_obj_get_child(orientation_toggle, 0);
             if (cap) lv_label_set_text(cap, "切换横屏");
         }
+        lv_obj_set_pos(diagnostics_toggle, 636, 312);
+        lv_obj_set_size(diagnostics_toggle, 276, 72);
         lv_obj_set_pos(settings_notice_label, 76, 2160);
         lv_obj_set_pos(settings_exit_button, 64, 2260);
         lv_obj_set_width(settings_exit_button, 952);
@@ -4044,6 +5095,14 @@ static void apply_layout(void) {
         lv_obj_set_pos(music_previous_button, transport_cx - 260, 514);
         lv_obj_set_pos(music_toggle_button, transport_cx - 78, 488);
         lv_obj_set_pos(music_next_button, transport_cx + 80, 514);
+        if (music_shuffle_button) {
+            lv_obj_set_pos(music_shuffle_button, mp_right_x, 552);
+            lv_obj_set_size(music_shuffle_button, 132, 56);
+        }
+        if (music_repeat_button) {
+            lv_obj_set_pos(music_repeat_button, mp_right_x + mp_right_w - 132, 552);
+            lv_obj_set_size(music_repeat_button, 132, 56);
+        }
 
         lv_obj_set_pos(music_output_card, mp_right_x, 686);
         lv_obj_set_size(music_output_card, mp_right_w, 102);
@@ -4067,64 +5126,84 @@ static void apply_layout(void) {
         lv_obj_set_pos(settings_heading_label, 40, 12);
         lv_obj_set_pos(settings_subtitle_label, 520, 38);
 
-        /* Left Top: Sound card (402px tall -> 92..494) */
+        /* Left Top: Sound card (430px tall -> 92..522) */
+        lv_obj_clear_flag(settings_page, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_pos(settings_sound_card, 40, 92);
-        lv_obj_set_size(settings_sound_card, set_col_w, 402);
+        lv_obj_set_size(settings_sound_card, set_col_w, 430);
 
-        lv_obj_set_pos(settings_master_section, 20, 68);
-        lv_obj_set_size(settings_master_section, sec_w, 154);
-        lv_obj_set_pos(volume_label, sec_w - 360, 12);
+        lv_obj_set_pos(settings_master_section, 20, 74);
+        lv_obj_set_size(settings_master_section, sec_w, 162);
+        lv_obj_set_pos(volume_label, sec_w - 360, 14);
         lv_obj_set_width(volume_label, 336);
         lv_obj_set_style_text_align(volume_label, LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_set_pos(volume_slider, 28, 100);
+        lv_obj_set_pos(volume_slider, 28, 102);
         lv_obj_set_size(volume_slider, slider_w, 18);
-        lv_obj_set_pos(settings_master_min_label, 28, 122);
-        lv_obj_set_pos(settings_master_mid_label, 28 + slider_w / 2 - 20, 122);
-        lv_obj_set_pos(settings_master_max_label, sec_w - 76, 122);
+        lv_obj_set_pos(settings_master_min_label, 28, 126);
+        lv_obj_set_pos(settings_master_mid_label, 28 + slider_w / 2 - 20, 126);
+        lv_obj_set_pos(settings_master_max_label, sec_w - 76, 126);
 
-        lv_obj_set_pos(settings_voice_section, 20, 234);
-        lv_obj_set_size(settings_voice_section, sec_w, 154);
-        lv_obj_set_pos(tts_volume_label, sec_w - 360, 12);
+        lv_obj_set_pos(settings_voice_section, 20, 248);
+        lv_obj_set_size(settings_voice_section, sec_w, 162);
+        lv_obj_set_pos(tts_volume_label, sec_w - 360, 14);
         lv_obj_set_width(tts_volume_label, 336);
         lv_obj_set_style_text_align(tts_volume_label, LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_set_pos(tts_volume_slider, 28, 100);
+        lv_obj_set_pos(tts_volume_slider, 28, 102);
         lv_obj_set_size(tts_volume_slider, slider_w, 18);
-        lv_obj_set_pos(settings_voice_min_label, 28, 122);
-        lv_obj_set_pos(settings_voice_mid_label, 28 + slider_w / 2 - 20, 122);
-        lv_obj_set_pos(settings_voice_max_label, sec_w - 76, 122);
+        lv_obj_set_pos(settings_voice_min_label, 28, 126);
+        lv_obj_set_pos(settings_voice_mid_label, 28 + slider_w / 2 - 20, 126);
+        lv_obj_set_pos(settings_voice_max_label, sec_w - 76, 126);
 
-        /* Left Middle: Device card (328px tall -> 514..842) */
-        lv_obj_set_pos(settings_device_card, 40, 514);
-        lv_obj_set_size(settings_device_card, set_col_w, 328);
-        lv_obj_set_pos(settings_dev_title, 36, 20);
-        lv_obj_set_pos(settings_dev_net_cap, 36, 78);
-        lv_obj_set_pos(settings_network_status, 240, 78);
-        lv_obj_set_pos(settings_dev_svc_cap, 36, 130);
-        lv_obj_set_pos(service_label, 240, 130);
-        lv_obj_set_pos(settings_dev_state_cap, 36, 182);
-        lv_obj_set_pos(detail_volume, 240, 182);
-        lv_obj_set_pos(diagnostics_toggle, 36, 240);
-        lv_obj_set_size(diagnostics_toggle, 340, 64);
-        if (orientation_toggle) {
-            lv_obj_set_pos(orientation_toggle, 396, 240);
-            lv_obj_set_size(orientation_toggle, 340, 64);
-            lv_obj_t *cap = lv_obj_get_child(orientation_toggle, 0);
-            if (cap) lv_label_set_text(cap, "切换竖屏");
+        /* Left Bottom: Device & Network card (382px tall -> 542..924) */
+        lv_obj_set_pos(settings_device_card, 40, 542);
+        lv_obj_set_size(settings_device_card, set_col_w, 382);
+        lv_obj_set_pos(settings_dev_title, 36, 24);
+        lv_obj_set_pos(settings_dev_net_cap, 36, 86);
+        lv_obj_set_pos(settings_network_status, 240, 86);
+        lv_obj_set_pos(settings_dev_svc_cap, 36, 142);
+        lv_obj_set_pos(service_label, 240, 142);
+        lv_obj_set_pos(settings_dev_state_cap, 36, 198);
+        lv_obj_set_pos(detail_volume, 240, 198);
+        {
+            int btn_gap = 20;
+            int btn_w = (set_col_w - 72 - btn_gap) / 2;
+            if (wifi_settings_button) {
+                lv_obj_set_pos(wifi_settings_button, 36, 274);
+                lv_obj_set_size(wifi_settings_button, btn_w, 72);
+            }
+            if (orientation_toggle) {
+                lv_obj_set_pos(orientation_toggle, 36 + btn_w + btn_gap, 274);
+                lv_obj_set_size(orientation_toggle, btn_w, 72);
+                lv_obj_t *cap = lv_obj_get_child(orientation_toggle, 0);
+                if (cap) lv_label_set_text(cap, "切换竖屏");
+            }
+            lv_obj_add_flag(diagnostics_toggle, LV_OBJ_FLAG_HIDDEN);
+            int m_gap = 16;
+            int m_w = (set_col_w - 72 - m_gap * 2) / 3;
+            if (qq_wx_login_button) {
+                lv_obj_set_pos(qq_wx_login_button, 36, 82);
+                lv_obj_set_size(qq_wx_login_button, m_w, 64);
+            }
+            if (qq_qq_login_button) {
+                lv_obj_set_pos(qq_qq_login_button, 36 + m_w + m_gap, 82);
+                lv_obj_set_size(qq_qq_login_button, m_w, 64);
+            }
+            if (netease_login_button) {
+                lv_obj_clear_flag(netease_login_button, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_set_pos(netease_login_button, 36 + (m_w + m_gap) * 2, 82);
+                lv_obj_set_size(netease_login_button, m_w, 64);
+            }
         }
 
-        /* Left Bottom: Exit button (862..934 -> fits inside 984px!) */
-        lv_obj_set_pos(settings_exit_button, 40, 862);
-        lv_obj_set_width(settings_exit_button, set_col_w);
+        /* Right Top: Music Accounts & Library (92..522, h=430) */
+        lv_obj_set_pos(settings_ma_card, set_right_x, 92);
+        lv_obj_set_size(settings_ma_card, set_col_w, 430);
+        /* Right Bottom: Phone Pairing & Control (542..924, h=382) */
+        lv_obj_set_pos(settings_pairing_card, set_right_x, 542);
+        lv_obj_set_size(settings_pairing_card, set_col_w, 382);
 
-        /* Right Column: Pairing (92..452) + MA (472..832) + Notices (858..934) */
-        lv_obj_set_pos(settings_pairing_card, set_right_x, 92);
-        lv_obj_set_size(settings_pairing_card, set_col_w, 360);
-        lv_obj_set_pos(settings_ma_card, set_right_x, 472);
-        lv_obj_set_size(settings_ma_card, set_col_w, 360);
-        lv_obj_set_pos(settings_notice_label, set_right_x, 856);
-        lv_obj_set_width(settings_notice_label, set_col_w);
-        lv_obj_set_pos(settings_exit_hint, set_right_x, 900);
-        lv_obj_set_width(settings_exit_hint, set_col_w);
+        lv_obj_add_flag(settings_notice_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(settings_exit_button, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(settings_exit_hint, LV_OBJ_FLAG_HIDDEN);
     }
 
     home_soundscape_drawn = false;
@@ -4137,6 +5216,7 @@ static void apply_layout(void) {
         pairing_set_layout(!lv_obj_has_flag(pairing_qr_canvas, LV_OBJ_FLAG_HIDDEN));
     update_settings_diagnostics_layout();
     layout_standby();
+    layout_wifi_overlay();
 }
 
 static void on_display_resized(int width, int height) {
@@ -4169,6 +5249,7 @@ static void refresh(lv_timer_t *timer) {
     refresh_header();
     refresh_pairing_info(now_ms);
     refresh_settings_ma(now_ms);
+    refresh_ma_login_overlay();
     refresh_settings_network(now_ms);
     bool available = !demo && xr_ui_client_connected(now_ms);
     if (available != connected)
@@ -4355,12 +5436,13 @@ static void refresh(lv_timer_t *timer) {
     if (conversation_page &&
         !lv_obj_has_flag(conversation_page, LV_OBJ_FLAG_HIDDEN))
         update_home_soundscape(wave_level, wave_level > 0 ? now_ms : 0);
+    poll_wifi_async();
     if (standby_visible) {
         if (!demo && state != XR_UI_READY)
             hide_standby(NULL);
         else
             refresh_standby();
-    } else if (!demo && connected && state == XR_UI_READY &&
+    } else if (!demo && !wifi_overlay_visible && connected && state == XR_UI_READY &&
                lv_disp_get_inactive_time(NULL) >= XR_STANDBY_IDLE_MS &&
                now_ms - last_activity_ms >= XR_STANDBY_IDLE_MS) {
         show_standby();

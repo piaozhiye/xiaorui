@@ -12,7 +12,17 @@ def _music_assistant_enabled(conn):
     config = plugins.get("music_assistant", {}) if isinstance(plugins, dict) else {}
     if isinstance(config, dict) and config.get("enabled") is True:
         return True
-    return os.environ.get("XR_MA_CONTROL", "").strip().lower() in {"1", "true", "yes", "on"}
+    env_flag = os.environ.get("XR_MA_CONTROL", "").strip().lower()
+    if env_flag in {"1", "true", "yes", "on"}:
+        return True
+    if env_flag in {"0", "false", "no", "off"}:
+        return False
+    creds = os.environ.get("XR_MA_CREDENTIALS_FILE", "").strip() or (
+        "/data/xiaorui/snapcast/music-state/private/ma-credentials.json")
+    try:
+        return os.path.isfile(creds) and os.path.getsize(creds) > 0
+    except OSError:
+        return False
 
 
 def music_assistant_enabled(conn):

@@ -242,7 +242,10 @@ start_music_ui() {
         if [ -z "$MUSIC_UI_LAN_IP" ]; then
             MUSIC_UI_LAN_IP=$(ip -4 -o addr show scope global 2>/dev/null | awk 'NR == 1 {split($4, a, "/"); print a[1]}')
         fi
-        [ -n "$MUSIC_UI_LAN_IP" ] || { log "cannot determine LAN address for phone pairing QR"; return 1; }
+        if [ -z "$MUSIC_UI_LAN_IP" ]; then
+            log "no LAN address yet; starting music UI with 127.0.0.1 until Wi-Fi connects"
+            MUSIC_UI_LAN_IP=127.0.0.1
+        fi
         MUSIC_UI_PUBLIC_URL="$MUSIC_UI_TLS_MODE://$MUSIC_UI_LAN_IP:$MUSIC_UI_PORT"
         MUSIC_UI_ALLOWED_HOSTS=$MUSIC_UI_LAN_IP
     fi

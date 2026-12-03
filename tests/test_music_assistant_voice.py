@@ -170,7 +170,8 @@ class MusicAssistantVoiceTests(unittest.TestCase):
         self.assertEqual(search["args"]["search_query"], "晴天")
         self.assertEqual(play["args"]["queue_id"], "snap-1")
         self.assertEqual(play["args"]["option"], "replace")
-        self.assertEqual(play["args"]["media"]["uri"], "qqmusic://track/1")
+        media = play["args"]["media"]
+        self.assertEqual(media["uri"] if isinstance(media, dict) else media, "qqmusic://track/1")
 
     def test_browse_returns_library_tracks_with_pagination(self):
         tracks = browse(self.conn, offset=0, limit=8)
@@ -260,7 +261,8 @@ class MusicAssistantVoiceTests(unittest.TestCase):
         result = control(self.conn, "play", query="晴天")
         self.assertTrue(result["ok"])
         play = next(c for c in self.ws.sent if c["command"] == "player_queues/play_media")
-        self.assertEqual(play["args"]["media"]["uri"], "qqmusic://track/legacy")
+        media = play["args"]["media"]
+        self.assertEqual(media["uri"] if isinstance(media, dict) else media, "qqmusic://track/legacy")
 
     def test_explicit_qq_source_limits_search_to_qq_provider(self):
         result = control(self.conn, "play", query="QQ音乐 晴天")
@@ -429,6 +431,51 @@ class MusicAssistantVoiceTests(unittest.TestCase):
         third = status_snapshot(self.conn)
         self.assertTrue(third["ok"])
         self.assertEqual(sum(1 for c in self.ws.sent if c["command"] == "auth"), 2)
+
+    def test_select_player_prefers_loopback_snapcast_when_multiple_idle_boards_connected(self):
+        from core.utils.music_assistant import _select_player
+
+        class FakeMA:
+            def command(self, name, args=None):
+                if name == "players/all":
+                    return [
+                        {"player_id": "ma_peer", "name": "rk3562-buildroot",
+                         "provider": "snapcast", "available": True,
+                         "device_info": {"ip_address": "192.0.2.41"}},
+                        {"player_id": "ma_local", "name": "rk3562-buildroot",
+                         "provider": "snapcast", "available": True,
+                         "device_info": {"ip_address": "127.0.0.1"}},
+                    ]
+                if name == "player_queues/all":
+                    return [
+                        {"queue_id": "ma_peer", "player_id": "ma_peer", "state": "idle"},
+                        {"queue_id": "ma_local", "player_id": "ma_local", "state": "idle"},
+                    ]
+                if name == "player_queues/get_active_queue":
+                    return {"queue_id": args["player_id"], "state": "idle"}
+                return []
+
+        player, queue = _select_player(FakeMA(), {"player_id": "", "player_name": ""})
+        self.assertEqual(player["player_id"], "ma_local")
+        self.assertEqual(queue["queue_id"], "ma_local")
+
+    def test_seek_shuffle_and_repeat_commands_route_to_ma_queue(self):
+        seek_res = control(self.conn, "seek", position_seconds=42)
+        self.assertTrue(seek_res["ok"])
+        seek_cmd = next(c for c in self.ws.sent if c["command"] == "player_queues/seek")
+        self.assertEqual(seek_cmd["args"]["position"], 42)
+
+        shuf_res = control(self.conn, "shuffle_toggle")
+        self.assertTrue(shuf_res["ok"])
+        self.assertTrue(shuf_res["shuffle_enabled"])
+        shuf_cmd = next(c for c in self.ws.sent if c["command"] == "player_queues/shuffle")
+        self.assertTrue(shuf_cmd["args"]["shuffle_enabled"])
+
+        rep_res = control(self.conn, "repeat_cycle")
+        self.assertTrue(rep_res["ok"])
+        self.assertEqual(rep_res["repeat_mode"], "all")
+        rep_cmd = next(c for c in self.ws.sent if c["command"] == "player_queues/repeat")
+        self.assertEqual(rep_cmd["args"]["repeat_mode"], "all")
 
 
 if __name__ == "__main__":
