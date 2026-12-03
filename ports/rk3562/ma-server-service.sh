@@ -17,6 +17,7 @@ NAME=${XR_MA_CONTAINER_NAME:-music-assistant-server}
 USERDATA_ROOT=${XR_MA_USERDATA_ROOT:-/userdata}
 DOCKER_ROOT=${XR_MA_DOCKER_ROOT:-$USERDATA_ROOT/docker}
 DATA_DIR=${XR_MA_DATA_DIR:-$USERDATA_ROOT/xiaorui/music-assistant}
+PRELOAD_IMAGE_TAR=${XR_MA_PRELOAD_IMAGE_TAR:-$USERDATA_ROOT/xiaorui/ma-server-image.tar.gz}
 MOUNTS_FILE=${XR_MA_MOUNTS_FILE:-/proc/mounts}
 RESOLV_CONF=${XR_MA_RESOLV_CONF:-/etc/resolv.conf}
 DNS_WAIT_SECONDS=${XR_MA_DNS_WAIT_SECONDS:-120}
@@ -148,6 +149,12 @@ container_running() {
 ensure_container() {
     if container_exists; then
         return 0
+    fi
+    if ! "$DOCKER" image inspect "$IMAGE" >/dev/null 2>&1 && [ -f "$PRELOAD_IMAGE_TAR" ]; then
+        log "loading preinstalled MA image from $PRELOAD_IMAGE_TAR..."
+        "$DOCKER" load -i "$PRELOAD_IMAGE_TAR" \
+            || fail "failed to load preinstalled MA image: $PRELOAD_IMAGE_TAR"
+        rm -f "$PRELOAD_IMAGE_TAR"
     fi
     "$DOCKER" image inspect "$IMAGE" >/dev/null 2>&1 \
         || fail "MA image is not present; run '$0 pull' after Docker and network are ready"
