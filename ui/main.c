@@ -2599,7 +2599,7 @@ static void settings_update_ma_qr(const char *ip_address, bool ma_online) {
         return;
     }
     char url[sizeof(settings_ma_qr_payload)];
-    int length = snprintf(url, sizeof(url), "http://%s:8095/", ip_address);
+    int length = snprintf(url, sizeof(url), "http://%s:8765/ma-admin", ip_address);
     if (length < 0 || (size_t)length >= sizeof(url)) {
         settings_ma_qr_payload[0] = '\0';
         lv_obj_add_flag(settings_ma_qr_canvas, LV_OBJ_FLAG_HIDDEN);
@@ -2616,7 +2616,9 @@ static void settings_update_ma_qr(const char *ip_address, bool ma_online) {
         return;
     }
     lv_obj_clear_flag(settings_ma_qr_canvas, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(settings_ma_url_label, settings_ma_qr_payload);
+    char label_text[160];
+    snprintf(label_text, sizeof(label_text), "扫码免密直登 · http://%s:8095/", ip_address);
+    lv_label_set_text(settings_ma_url_label, label_text);
 }
 
 static void pairing_set_layout(bool show_qr) {

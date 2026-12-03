@@ -712,6 +712,17 @@ class Handler(BaseHTTPRequestHandler):
         if self._reject_nonlocal_request():
             return
         request_path = urllib.parse.urlsplit(self.path).path
+        if request_path == "/ma-admin":
+            catalog = getattr(self.server, "ma_catalog", None)
+            settings = catalog._private_settings(catalog.credentials_path) if catalog else {}
+            token = (settings.get("access_token") or "").strip()
+            host = (self.headers.get("Host") or "").strip()
+            hostname = urllib.parse.urlsplit(f"//{host}").hostname or "127.0.0.1"
+            target = f"http://{hostname}:8095/"
+            if token:
+                target += "?code=" + urllib.parse.quote(token, safe="")
+            return self._send(302, "text/plain; charset=utf-8", "Redirecting to Music Assistant...",
+                              {"Location": target, "Cache-Control": "no-store"})
         pairing = getattr(self.server, "pairing_auth", None)
         if not (pairing and self._pairing_public_route()):
             if not self._authorized():
