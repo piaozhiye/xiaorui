@@ -103,4 +103,13 @@ int xr_wifi_client_scan(xr_wifi_network_t *networks, unsigned long capacity,
 int xr_wifi_client_connect(const char *ssid, const char *password,
                            char *response, unsigned long response_capacity);
 
+int xr_music_client_ma_source_login_start(const char *domain, const char *method,
+                                          char *flow_id, unsigned long flow_cap,
+                                          char *qr_bmp, unsigned long qr_cap,
+                                          char *error, unsigned long error_cap);
+int xr_music_client_ma_source_login_poll(const char *flow_id,
+                                         char *step_type, unsigned long type_cap,
+                                         char *qr_bmp, unsigned long qr_cap,
+                                         char *reason, unsigned long reason_cap);
+
 #endif

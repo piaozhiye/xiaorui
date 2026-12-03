@@ -166,7 +166,8 @@ static int simple_http(const char *method, const char *path, const char *body,
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     struct timeval timeout = {.tv_sec = 0, .tv_usec = 500000};
-    if (strstr(path, "/api/wifi/connect") != NULL)
+    if (strstr(path, "/api/wifi/connect") != NULL ||
+        strstr(path, "/api/ma/sources/login") != NULL)
         timeout = (struct timeval){.tv_sec = 22, .tv_usec = 0};
     else if (strstr(path, "/api/wifi/scan") != NULL)
         timeout = (struct timeval){.tv_sec = 8, .tv_usec = 0};
@@ -717,4 +718,64 @@ int xr_wifi_client_connect(const char *ssid, const char *password,
     if (simple_http("POST", "/api/wifi/connect", body, raw, sizeof(raw)) < 0)
         return -1;
     return response_from_http(raw, response, (size_t)response_capacity);
+}
+
+int xr_music_client_ma_source_login_start(const char *domain, const char *method,
+                                          char *flow_id, unsigned long flow_cap,
+                                          char *qr_bmp, unsigned long qr_cap,
+                                          char *error, unsigned long error_cap)
+{
+    if (flow_id && flow_cap) flow_id[0] = '\0';
+    if (qr_bmp && qr_cap) qr_bmp[0] = '\0';
+    if (error && error_cap) error[0] = '\0';
+    if (!domain || !*domain) return -1;
+    char body[256];
+    int len = snprintf(body, sizeof(body),
+                       "{\"domain\":\"%s\",\"method\":\"%s\"}",
+                       domain, (method && *method) ? method : "wx");
+    if (len <= 0 || (size_t)len >= sizeof(body)) return -1;
+    char raw[4096] = {0};
+    if (simple_http("POST", "/api/ma/sources/login", body, raw, sizeof(raw)) < 0) {
+        if (error && error_cap)
+            snprintf(error, (size_t)error_cap, "无法连接音乐服务");
+        return -1;
+    }
+    const char *json = strstr(raw, "\r\n\r\n");
+    json = json ? json + 4 : raw;
+    if (strstr(json, "\"ok\":false") || strstr(json, "\"ok\": false")) {
+        if (error && error_cap)
+            (void)copy_json_string(json, "error", error, (size_t)error_cap);
+        return -1;
+    }
+    if (flow_id && flow_cap)
+        (void)copy_json_string(json, "flow_id", flow_id, (size_t)flow_cap);
+    if (qr_bmp && qr_cap)
+        (void)copy_json_string(json, "qr_bmp", qr_bmp, (size_t)qr_cap);
+    return 0;
+}
+
+int xr_music_client_ma_source_login_poll(const char *flow_id,
+                                         char *step_type, unsigned long type_cap,
+                                         char *qr_bmp, unsigned long qr_cap,
+                                         char *reason, unsigned long reason_cap)
+{
+    if (step_type && type_cap) step_type[0] = '\0';
+    if (qr_bmp && qr_cap) qr_bmp[0] = '\0';
+    if (reason && reason_cap) reason[0] = '\0';
+    if (!flow_id || !*flow_id) return -1;
+    char path[256];
+    int len = snprintf(path, sizeof(path), "/api/ma/sources/login?flow_id=%s", flow_id);
+    if (len <= 0 || (size_t)len >= sizeof(path)) return -1;
+    char raw[4096] = {0};
+    if (simple_http("GET", path, NULL, raw, sizeof(raw)) < 0) return -1;
+    const char *json = strstr(raw, "\r\n\r\n");
+    json = json ? json + 4 : raw;
+    if (strstr(json, "\"ok\":false") || strstr(json, "\"ok\": false")) return -1;
+    if (step_type && type_cap)
+        (void)copy_json_string(json, "type", step_type, (size_t)type_cap);
+    if (qr_bmp && qr_cap)
+        (void)copy_json_string(json, "qr_bmp", qr_bmp, (size_t)qr_cap);
+    if (reason && reason_cap)
+        (void)copy_json_string(json, "reason", reason, (size_t)reason_cap);
+    return 0;
 }

@@ -45,6 +45,24 @@ static lv_obj_t *settings_device_card;
 static lv_obj_t *settings_ma_status;
 static lv_obj_t *settings_ma_admin_label;
 static uint64_t settings_ma_admin_checked_ms;
+
+/* Touchscreen Music Source QR Login Modal */
+#define MA_LOGIN_QR_SIZE 280
+static lv_obj_t *ma_login_overlay;
+static lv_obj_t *ma_login_card;
+static lv_obj_t *ma_login_title_label;
+static lv_obj_t *ma_login_qr_canvas;
+static lv_obj_t *ma_login_status_label;
+static lv_color32_t ma_login_qr_pixels[MA_LOGIN_QR_SIZE * MA_LOGIN_QR_SIZE];
+static pthread_mutex_t ma_login_mutex = PTHREAD_MUTEX_INITIALIZER;
+static bool ma_login_active;
+static bool ma_login_cancel;
+static bool ma_login_dirty;
+static bool ma_login_has_qr;
+static char ma_login_domain[32];
+static char ma_login_method[16];
+static char ma_login_qr_path[160];
+static char ma_login_status_text[160];
 static lv_obj_t *settings_network_status;
 static lv_obj_t *settings_exit_button;
 static lv_obj_t *settings_exit_hint;
@@ -3152,6 +3170,192 @@ static void refresh_settings_network(uint64_t now_ms) {
     settings_update_ma_qr(lan_address, ma_online);
 }
 
+static void *ma_login_worker(void *unused) {
+    (void)unused;
+    char domain[32] = {0}, method[16] = {0};
+    pthread_mutex_lock(&ma_login_mutex);
+    snprintf(domain, sizeof(domain), "%s", ma_login_domain);
+    snprintf(method, sizeof(method), "%s", ma_login_method);
+    pthread_mutex_unlock(&ma_login_mutex);
+
+    char flow_id[128] = {0}, qr_bmp[160] = {0}, err[160] = {0};
+    if (xr_music_client_ma_source_login_start(domain, method, flow_id, sizeof(flow_id),
+                                              qr_bmp, sizeof(qr_bmp), err, sizeof(err)) != 0) {
+        pthread_mutex_lock(&ma_login_mutex);
+        snprintf(ma_login_status_text, sizeof(ma_login_status_text),
+                 "获取二维码失败：%.120s", err[0] ? err : "请确认网络正常");
+        ma_login_dirty = true;
+        ma_login_active = false;
+        pthread_mutex_unlock(&ma_login_mutex);
+        return NULL;
+    }
+    pthread_mutex_lock(&ma_login_mutex);
+    if (qr_bmp[0]) {
+        snprintf(ma_login_qr_path, sizeof(ma_login_qr_path), "%s", qr_bmp);
+        ma_login_has_qr = true;
+    }
+    snprintf(ma_login_status_text, sizeof(ma_login_status_text),
+             "请使用手机 App 扫一扫确认登录…");
+    ma_login_dirty = true;
+    pthread_mutex_unlock(&ma_login_mutex);
+
+    for (int i = 0; i < 90 && flow_id[0]; ++i) {
+        for (int t = 0; t < 20; ++t) {
+            pthread_mutex_lock(&ma_login_mutex);
+            bool cancel = ma_login_cancel;
+            pthread_mutex_unlock(&ma_login_mutex);
+            if (cancel) {
+                pthread_mutex_lock(&ma_login_mutex);
+                ma_login_active = false;
+                pthread_mutex_unlock(&ma_login_mutex);
+                return NULL;
+            }
+            const struct timespec d = {.tv_sec = 0, .tv_nsec = 100000000};
+            nanosleep(&d, NULL);
+        }
+        char stype[32] = {0}, poll_bmp[160] = {0}, reason[128] = {0};
+        if (xr_music_client_ma_source_login_poll(flow_id, stype, sizeof(stype),
+                                                 poll_bmp, sizeof(poll_bmp),
+                                                 reason, sizeof(reason)) != 0)
+            continue;
+        pthread_mutex_lock(&ma_login_mutex);
+        if (poll_bmp[0]) {
+            snprintf(ma_login_qr_path, sizeof(ma_login_qr_path), "%s", poll_bmp);
+            ma_login_has_qr = true;
+            ma_login_dirty = true;
+        }
+        if (strcmp(stype, "finish") == 0) {
+            snprintf(ma_login_status_text, sizeof(ma_login_status_text),
+                     "绑定成功！正在同步曲库，可以直接听歌了");
+            ma_login_dirty = true;
+            ma_login_active = false;
+            pthread_mutex_unlock(&ma_login_mutex);
+            return NULL;
+        }
+        if (strcmp(stype, "abort") == 0 || strcmp(stype, "error") == 0) {
+            snprintf(ma_login_status_text, sizeof(ma_login_status_text),
+                     "登录已取消或超时，请关闭后重试");
+            ma_login_dirty = true;
+            ma_login_active = false;
+            pthread_mutex_unlock(&ma_login_mutex);
+            return NULL;
+        }
+        pthread_mutex_unlock(&ma_login_mutex);
+    }
+    pthread_mutex_lock(&ma_login_mutex);
+    ma_login_active = false;
+    pthread_mutex_unlock(&ma_login_mutex);
+    return NULL;
+}
+
+static void close_ma_login_overlay(lv_event_t *event) {
+    (void)event;
+    pthread_mutex_lock(&ma_login_mutex);
+    ma_login_cancel = true;
+    pthread_mutex_unlock(&ma_login_mutex);
+    if (ma_login_overlay)
+        lv_obj_add_flag(ma_login_overlay, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void open_ma_login_modal(const char *domain, const char *method, const char *title) {
+    if (!ma_login_overlay) {
+        ma_login_overlay = lv_obj_create(lv_scr_act());
+        lv_obj_set_size(ma_login_overlay, LV_PCT(100), LV_PCT(100));
+        lv_obj_set_pos(ma_login_overlay, 0, 0);
+        lv_obj_set_style_bg_color(ma_login_overlay, lv_color_hex(0x091018), 0);
+        lv_obj_set_style_bg_opa(ma_login_overlay, LV_OPA_80, 0);
+        lv_obj_set_style_border_width(ma_login_overlay, 0, 0);
+        lv_obj_clear_flag(ma_login_overlay, LV_OBJ_FLAG_SCROLLABLE);
+
+        ma_login_card = panel(ma_login_overlay, 0, 0, 560, 560, 0x1b2939, 28);
+        lv_obj_center(ma_login_card);
+        accent_card(ma_login_card, 0x69d4c2);
+        ma_login_title_label = label(ma_login_card, "", 40, 28, 480, title_font.font, 0xf1d2a1);
+        lv_obj_set_style_text_align(ma_login_title_label, LV_TEXT_ALIGN_CENTER, 0);
+
+        lv_obj_t *qr_frame = panel(ma_login_card, 130, 96, 300, 300, 0xffffff, 18);
+        ma_login_qr_canvas = lv_canvas_create(qr_frame);
+        lv_canvas_set_buffer(ma_login_qr_canvas, ma_login_qr_pixels,
+                             MA_LOGIN_QR_SIZE, MA_LOGIN_QR_SIZE,
+                             LV_IMG_CF_TRUE_COLOR_ALPHA);
+        lv_obj_center(ma_login_qr_canvas);
+        lv_obj_add_flag(ma_login_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+
+        ma_login_status_label = label(ma_login_card, "正在获取登录二维码…", 36, 412, 488,
+                                      body_font.font, 0x82c6b0);
+        lv_obj_set_style_text_align(ma_login_status_label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_t *close_btn = button(ma_login_card, "关闭", 180, 474, 200,
+                                     close_ma_login_overlay, NULL);
+        lv_obj_set_height(close_btn, 60);
+    }
+    lv_obj_center(ma_login_card);
+    lv_label_set_text(ma_login_title_label, title);
+    lv_label_set_text(ma_login_status_label, "正在获取登录二维码…");
+    lv_obj_add_flag(ma_login_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(ma_login_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(ma_login_overlay);
+
+    pthread_mutex_lock(&ma_login_mutex);
+    if (ma_login_active) {
+        pthread_mutex_unlock(&ma_login_mutex);
+        return;
+    }
+    ma_login_active = true;
+    ma_login_cancel = false;
+    ma_login_dirty = false;
+    ma_login_has_qr = false;
+    ma_login_qr_path[0] = '\0';
+    snprintf(ma_login_domain, sizeof(ma_login_domain), "%s", domain);
+    snprintf(ma_login_method, sizeof(ma_login_method), "%s", method ? method : "");
+    pthread_mutex_unlock(&ma_login_mutex);
+
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, ma_login_worker, NULL) == 0)
+        pthread_detach(tid);
+}
+
+static void open_qq_wx_login_clicked(lv_event_t *e) {
+    (void)e;
+    open_ma_login_modal("qqmusic", "wx", "微信扫码登录 QQ 音乐");
+}
+static void open_qq_qq_login_clicked(lv_event_t *e) {
+    (void)e;
+    open_ma_login_modal("qqmusic", "qq", "QQ 扫码登录 QQ 音乐");
+}
+static void open_netease_login_clicked(lv_event_t *e) {
+    (void)e;
+    open_ma_login_modal("neteasecloudmusic", "", "网易云 App 扫码登录");
+}
+
+static void refresh_ma_login_overlay(void) {
+    if (!ma_login_overlay || lv_obj_has_flag(ma_login_overlay, LV_OBJ_FLAG_HIDDEN))
+        return;
+    bool dirty = false, has_qr = false;
+    char qr_path[160] = {0}, text[160] = {0};
+    pthread_mutex_lock(&ma_login_mutex);
+    dirty = ma_login_dirty;
+    if (dirty) {
+        ma_login_dirty = false;
+        has_qr = ma_login_has_qr;
+        snprintf(qr_path, sizeof(qr_path), "%s", ma_login_qr_path);
+        snprintf(text, sizeof(text), "%s", ma_login_status_text);
+    }
+    pthread_mutex_unlock(&ma_login_mutex);
+    if (!dirty) return;
+    if (text[0] && ma_login_status_label)
+        lv_label_set_text(ma_login_status_label, text);
+    if (has_qr && qr_path[0] && ma_login_qr_canvas) {
+        if (load_music_cover_from_path(qr_path, ma_login_qr_pixels,
+                                       MA_LOGIN_QR_SIZE, MA_LOGIN_QR_SIZE)) {
+            lv_canvas_set_buffer(ma_login_qr_canvas, ma_login_qr_pixels,
+                                 MA_LOGIN_QR_SIZE, MA_LOGIN_QR_SIZE,
+                                 LV_IMG_CF_TRUE_COLOR_ALPHA);
+            lv_obj_clear_flag(ma_login_qr_canvas, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_invalidate(ma_login_qr_canvas);
+        }
+    }
+}
+
 static void refresh_settings_ma_admin(uint64_t now_ms) {
     if (!settings_ma_admin_label) return;
     if (settings_ma_admin_checked_ms && now_ms - settings_ma_admin_checked_ms < 3000)
@@ -3314,6 +3518,21 @@ static void build_settings(lv_obj_t *screen) {
     diagnostics_toggle = button(details, "运行信息", 636, 312, 276,
                                 toggle_diagnostics, NULL);
     lv_obj_set_height(diagnostics_toggle, 72);
+    lv_obj_t *qq_wx_btn = button(details, "QQ音乐(微信)", 40, 400, 276,
+                                 open_qq_wx_login_clicked, NULL);
+    lv_obj_set_height(qq_wx_btn, 72);
+    lv_obj_set_style_bg_color(qq_wx_btn, lv_color_hex(0x1f4b3a), 0);
+    lv_obj_set_style_border_color(qq_wx_btn, lv_color_hex(0x52c48c), 0);
+    lv_obj_t *qq_qq_btn = button(details, "QQ音乐(QQ)", 338, 400, 276,
+                                 open_qq_qq_login_clicked, NULL);
+    lv_obj_set_height(qq_qq_btn, 72);
+    lv_obj_set_style_bg_color(qq_qq_btn, lv_color_hex(0x1f3d58), 0);
+    lv_obj_set_style_border_color(qq_qq_btn, lv_color_hex(0x69b4f0), 0);
+    lv_obj_t *ncm_btn = button(details, "网易云音乐", 636, 400, 276,
+                               open_netease_login_clicked, NULL);
+    lv_obj_set_height(ncm_btn, 72);
+    lv_obj_set_style_bg_color(ncm_btn, lv_color_hex(0x52252a), 0);
+    lv_obj_set_style_border_color(ncm_btn, lv_color_hex(0xe57373), 0);
     memory_caption = label(details, "界面内存", 40, 394, 280, body_font.font, 0x8ca5aa);
     memory_label = label(details, "--", 320, 394, 560, body_font.font, 0x82c6b0);
     /* 将技术指标收在可选详情中，普通使用时设置页只显示服务状态。 */
@@ -4996,6 +5215,7 @@ static void refresh(lv_timer_t *timer) {
     refresh_header();
     refresh_pairing_info(now_ms);
     refresh_settings_ma(now_ms);
+    refresh_ma_login_overlay();
     refresh_settings_network(now_ms);
     bool available = !demo && xr_ui_client_connected(now_ms);
     if (available != connected)

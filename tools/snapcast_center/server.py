@@ -809,6 +809,40 @@ class Handler(BaseHTTPRequestHandler):
                 urllib.parse.urlsplit(self.path).query)
             return self._send(status, "application/json; charset=utf-8",
                               json.dumps(result, ensure_ascii=False))
+        if request_path == "/api/ma/sources":
+            catalog = getattr(self.server, "ma_catalog", None)
+            if catalog is None:
+                return self._send(503, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"音乐账号服务不可用"}')
+            try:
+                client, conn = catalog._client()
+                sources = client.list_music_sources(conn)
+                return self._send(200, "application/json; charset=utf-8",
+                                  json.dumps({"ok": True, "sources": sources}, ensure_ascii=False))
+            except Exception as exc:
+                return self._send(503, "application/json; charset=utf-8",
+                                  json.dumps({"ok": False, "error": _music_assistant_library_error(exc)},
+                                             ensure_ascii=False))
+        if request_path == "/api/ma/sources/login":
+            catalog = getattr(self.server, "ma_catalog", None)
+            if catalog is None:
+                return self._send(503, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"音乐账号服务不可用"}')
+            params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            flow_id = (params.get("flow_id") or [""])[0].strip()
+            try:
+                client, conn = catalog._client()
+                step = client.poll_music_source_login(conn, flow_id)
+                qr_bmp = _save_qr_data_uri_to_bmp(step.get("image")) if step.get("image") else ""
+                payload = {"ok": True, "flow_id": step.get("flow_id", ""),
+                           "type": step.get("type", ""), "reason": step.get("reason", ""),
+                           "qr_bmp": qr_bmp}
+                return self._send(200, "application/json; charset=utf-8",
+                                  json.dumps(payload, ensure_ascii=False))
+            except Exception as exc:
+                return self._send(400, "application/json; charset=utf-8",
+                                  json.dumps({"ok": False, "error": _music_assistant_library_error(exc)},
+                                             ensure_ascii=False))
         if request_path == "/api/wifi/status":
             result = wifi_control.wifi_status()
             return self._send(200, "application/json; charset=utf-8",
@@ -986,6 +1020,32 @@ class Handler(BaseHTTPRequestHandler):
             return
         if request_path in ("/api/ma/play", "/api/ma/control"):
             return self._handle_ma_post(request_path)
+        if request_path == "/api/ma/sources/login":
+            request = self._read_json_request()
+            if isinstance(request, tuple):
+                return
+            if not isinstance(request, dict):
+                return self._send(400, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"请求必须是 JSON 对象"}')
+            catalog = getattr(self.server, "ma_catalog", None)
+            if catalog is None:
+                return self._send(503, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"音乐账号服务不可用"}')
+            try:
+                client, conn = catalog._client()
+                step = client.start_music_source_login(
+                    conn, str(request.get("domain") or ""),
+                    str(request.get("method") or "wx"))
+                qr_bmp = _save_qr_data_uri_to_bmp(step.get("image")) if step.get("image") else ""
+                payload = {"ok": True, "flow_id": step.get("flow_id", ""),
+                           "type": step.get("type", ""), "reason": step.get("reason", ""),
+                           "qr_bmp": qr_bmp}
+                return self._send(200, "application/json; charset=utf-8",
+                                  json.dumps(payload, ensure_ascii=False))
+            except Exception as exc:
+                return self._send(400, "application/json; charset=utf-8",
+                                  json.dumps({"ok": False, "error": _music_assistant_library_error(exc)},
+                                             ensure_ascii=False))
         if request_path == "/api/ma/config":
             request = self._read_json_request()
             if isinstance(request, tuple):
@@ -1833,6 +1893,43 @@ class Handler(BaseHTTPRequestHandler):
         print("[music-ui] " + fmt % args)
 
 
+def _save_qr_data_uri_to_bmp(image_data_uri, bmp_path="/tmp/xiaorui-ma-login-qr.bmp"):
+    """Decode a data:image/...;base64,... QR image and render a crisp 280x280 BMP for LVGL."""
+    if not isinstance(image_data_uri, str) or ";base64," not in image_data_uri:
+        return ""
+    import base64
+    raw_b64 = image_data_uri.split(";base64,", 1)[1]
+    try:
+        img_bytes = base64.b64decode(raw_b64)
+    except Exception:
+        return ""
+    png_path = bmp_path + ".src.png"
+    tmp_bmp = bmp_path + ".tmp.bmp"
+    try:
+        with open(png_path, "wb") as f:
+            f.write(img_bytes)
+        ffmpeg = "/data/xiaorui/snapcast/ffmpeg-local/ffmpeg"
+        if not os.path.exists(ffmpeg):
+            ffmpeg = "ffmpeg"
+        proc = subprocess.run(
+            [ffmpeg, "-y", "-v", "error", "-i", png_path,
+             "-vf", "scale=280:280:flags=neighbor", "-pix_fmt", "bgr24", tmp_bmp],
+            timeout=8, capture_output=True,
+        )
+        if proc.returncode == 0 and os.path.exists(tmp_bmp):
+            os.replace(tmp_bmp, bmp_path)
+            return bmp_path
+    except Exception:
+        pass
+    finally:
+        for p in (png_path, tmp_bmp):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+    return ""
+
+
 class LoopbackVoiceHandler(Handler):
     """Serve the narrow voice API over plain HTTP on loopback only."""
 
@@ -1850,6 +1947,40 @@ class LoopbackVoiceHandler(Handler):
                 urllib.parse.urlsplit(self.path).query)
             return self._send(status, "application/json; charset=utf-8",
                               json.dumps(result, ensure_ascii=False))
+        if request_path == "/api/ma/sources":
+            catalog = getattr(self.server, "ma_catalog", None)
+            if catalog is None:
+                return self._send(503, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"音乐账号服务不可用"}')
+            try:
+                client, conn = catalog._client()
+                sources = client.list_music_sources(conn)
+                return self._send(200, "application/json; charset=utf-8",
+                                  json.dumps({"ok": True, "sources": sources}, ensure_ascii=False))
+            except Exception as exc:
+                return self._send(503, "application/json; charset=utf-8",
+                                  json.dumps({"ok": False, "error": _music_assistant_library_error(exc)},
+                                             ensure_ascii=False))
+        if request_path == "/api/ma/sources/login":
+            catalog = getattr(self.server, "ma_catalog", None)
+            if catalog is None:
+                return self._send(503, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"音乐账号服务不可用"}')
+            params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            flow_id = (params.get("flow_id") or [""])[0].strip()
+            try:
+                client, conn = catalog._client()
+                step = client.poll_music_source_login(conn, flow_id)
+                qr_bmp = _save_qr_data_uri_to_bmp(step.get("image")) if step.get("image") else ""
+                payload = {"ok": True, "flow_id": step.get("flow_id", ""),
+                           "type": step.get("type", ""), "reason": step.get("reason", ""),
+                           "qr_bmp": qr_bmp}
+                return self._send(200, "application/json; charset=utf-8",
+                                  json.dumps(payload, ensure_ascii=False))
+            except Exception as exc:
+                return self._send(400, "application/json; charset=utf-8",
+                                  json.dumps({"ok": False, "error": _music_assistant_library_error(exc)},
+                                             ensure_ascii=False))
         if request_path == "/api/wifi/status":
             result = wifi_control.wifi_status()
             return self._send(200, "application/json; charset=utf-8",
@@ -1916,6 +2047,32 @@ class LoopbackVoiceHandler(Handler):
         request_path = urllib.parse.urlsplit(self.path).path
         if request_path in ("/api/ma/play", "/api/ma/control"):
             return self._handle_ma_post(request_path)
+        if request_path == "/api/ma/sources/login":
+            request = self._read_json_request()
+            if isinstance(request, tuple):
+                return
+            if not isinstance(request, dict):
+                return self._send(400, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"请求必须是 JSON 对象"}')
+            catalog = getattr(self.server, "ma_catalog", None)
+            if catalog is None:
+                return self._send(503, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"音乐账号服务不可用"}')
+            try:
+                client, conn = catalog._client()
+                step = client.start_music_source_login(
+                    conn, str(request.get("domain") or ""),
+                    str(request.get("method") or "wx"))
+                qr_bmp = _save_qr_data_uri_to_bmp(step.get("image")) if step.get("image") else ""
+                payload = {"ok": True, "flow_id": step.get("flow_id", ""),
+                           "type": step.get("type", ""), "reason": step.get("reason", ""),
+                           "qr_bmp": qr_bmp}
+                return self._send(200, "application/json; charset=utf-8",
+                                  json.dumps(payload, ensure_ascii=False))
+            except Exception as exc:
+                return self._send(400, "application/json; charset=utf-8",
+                                  json.dumps({"ok": False, "error": _music_assistant_library_error(exc)},
+                                             ensure_ascii=False))
         if request_path == "/api/wifi/connect":
             request = self._read_json_request()
             if isinstance(request, tuple):
