@@ -387,18 +387,39 @@ def _ensure_external_snapcast_best_effort(ma):
     """Ensure local external Snapcast (127.0.0.1) is configured on fresh MA."""
     try:
         providers = ma.command("config/providers") or []
-        has_snapcast = any(
-            isinstance(p, dict) and p.get("domain") == "snapcast" and p.get("enabled")
-            for p in providers
+        snapcast_cfg = next(
+            (p for p in providers if isinstance(p, dict) and p.get("domain") == "snapcast"),
+            None,
         )
-        if not has_snapcast:
-            ma.command("config/providers/save", {
+        if isinstance(snapcast_cfg, dict) and snapcast_cfg.get("enabled"):
+            return
+        instance_id = snapcast_cfg.get("instance_id") if isinstance(snapcast_cfg, dict) else None
+        if not instance_id:
+            step = ma.command("config/providers/setup", {
                 "provider_domain": "snapcast",
-                "values": {
-                    "snapcast_use_external_server": True,
-                    "snapcast_server_host": "127.0.0.1",
-                },
-            }, timeout=8.0)
+            }, timeout=12.0)
+            result = step.get("result") if isinstance(step, dict) else None
+            if isinstance(result, dict):
+                instance_id = result.get("instance_id")
+            if not instance_id:
+                providers = ma.command("config/providers") or []
+                snapcast_cfg = next(
+                    (p for p in providers if isinstance(p, dict) and p.get("domain") == "snapcast"),
+                    None,
+                )
+                instance_id = (
+                    snapcast_cfg.get("instance_id")
+                    if isinstance(snapcast_cfg, dict) and snapcast_cfg.get("instance_id")
+                    else "snapcast"
+                )
+        ma.command("config/providers/save", {
+            "provider_domain": "snapcast",
+            "instance_id": instance_id,
+            "values": {
+                "snapcast_use_external_server": True,
+                "snapcast_server_host": "127.0.0.1",
+            },
+        }, timeout=12.0)
     except Exception:
         pass
 
