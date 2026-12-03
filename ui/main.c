@@ -3500,16 +3500,21 @@ static void build_settings(lv_obj_t *screen) {
           title_font.font, 0xf1d2a1);
     settings_ma_status = label(settings_ma_card, "正在检查板端服务…", 356, 28,
                                500, body_font.font, 0x82c6b0);
-    qq_wx_login_button = button(settings_ma_card, "QQ音乐(微信扫码)", 36, 82, 400,
+    qq_wx_login_button = button(settings_ma_card, "QQ音乐(微信)", 36, 82, 260,
                                 open_qq_wx_login_clicked, NULL);
     lv_obj_set_height(qq_wx_login_button, 64);
     lv_obj_set_style_bg_color(qq_wx_login_button, lv_color_hex(0x1f4b3a), 0);
     lv_obj_set_style_border_color(qq_wx_login_button, lv_color_hex(0x52c48c), 0);
-    qq_qq_login_button = button(settings_ma_card, "QQ音乐(QQ扫码)", 454, 82, 400,
+    qq_qq_login_button = button(settings_ma_card, "QQ音乐(QQ)", 312, 82, 260,
                                 open_qq_qq_login_clicked, NULL);
     lv_obj_set_height(qq_qq_login_button, 64);
     lv_obj_set_style_bg_color(qq_qq_login_button, lv_color_hex(0x1f3d58), 0);
     lv_obj_set_style_border_color(qq_qq_login_button, lv_color_hex(0x69b4f0), 0);
+    netease_login_button = button(settings_ma_card, "网易云音乐", 588, 82, 260,
+                                  open_netease_login_clicked, NULL);
+    lv_obj_set_height(netease_login_button, 64);
+    lv_obj_set_style_bg_color(netease_login_button, lv_color_hex(0x52252a), 0);
+    lv_obj_set_style_border_color(netease_login_button, lv_color_hex(0xe57373), 0);
     settings_ma_qr_canvas = lv_canvas_create(settings_ma_card);
     lv_canvas_set_buffer(settings_ma_qr_canvas, settings_ma_qr_pixels,
                          SETTINGS_MA_QR_SIZE, SETTINGS_MA_QR_SIZE,
@@ -3548,9 +3553,6 @@ static void build_settings(lv_obj_t *screen) {
     diagnostics_toggle = button(details, "运行信息", 636, 312, 276,
                                 toggle_diagnostics, NULL);
     lv_obj_add_flag(diagnostics_toggle, LV_OBJ_FLAG_HIDDEN);
-    netease_login_button = button(details, "网易云音乐", 636, 400, 276,
-                                  open_netease_login_clicked, NULL);
-    lv_obj_add_flag(netease_login_button, LV_OBJ_FLAG_HIDDEN);
     memory_caption = label(details, "界面内存", 40, 394, 280, body_font.font, 0x8ca5aa);
     memory_label = label(details, "--", 320, 394, 560, body_font.font, 0x82c6b0);
     /* 将技术指标收在可选详情中，普通使用时设置页只显示服务状态。 */
@@ -5175,16 +5177,21 @@ static void apply_layout(void) {
                 if (cap) lv_label_set_text(cap, "切换竖屏");
             }
             lv_obj_add_flag(diagnostics_toggle, LV_OBJ_FLAG_HIDDEN);
+            int m_gap = 16;
+            int m_w = (set_col_w - 72 - m_gap * 2) / 3;
             if (qq_wx_login_button) {
                 lv_obj_set_pos(qq_wx_login_button, 36, 82);
-                lv_obj_set_size(qq_wx_login_button, btn_w, 64);
+                lv_obj_set_size(qq_wx_login_button, m_w, 64);
             }
             if (qq_qq_login_button) {
-                lv_obj_set_pos(qq_qq_login_button, 36 + btn_w + btn_gap, 82);
-                lv_obj_set_size(qq_qq_login_button, btn_w, 64);
+                lv_obj_set_pos(qq_qq_login_button, 36 + m_w + m_gap, 82);
+                lv_obj_set_size(qq_qq_login_button, m_w, 64);
             }
-            if (netease_login_button)
-                lv_obj_add_flag(netease_login_button, LV_OBJ_FLAG_HIDDEN);
+            if (netease_login_button) {
+                lv_obj_clear_flag(netease_login_button, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_set_pos(netease_login_button, 36 + (m_w + m_gap) * 2, 82);
+                lv_obj_set_size(netease_login_button, m_w, 64);
+            }
         }
 
         /* Right Top: Music Accounts & Library (92..522, h=430) */
