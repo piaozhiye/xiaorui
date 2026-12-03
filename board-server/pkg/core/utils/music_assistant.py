@@ -444,6 +444,8 @@ def _ensure_external_snapcast_best_effort(ma):
             result = step.get("result") if isinstance(step, dict) else None
             if isinstance(result, dict):
                 instance_id = result.get("instance_id")
+            # Let MA finish persisting the initial provider record before save.
+            time.sleep(1.5)
             if not instance_id:
                 providers = ma.command("config/providers") or []
                 snapcast_cfg = next(
