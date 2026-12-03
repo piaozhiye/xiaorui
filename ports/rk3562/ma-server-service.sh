@@ -166,6 +166,29 @@ ensure_container() {
         || fail "MA image is not present; run '$0 pull' after Docker and network are ready"
     mkdir -p "$DATA_DIR" || fail "cannot create MA data directory: $DATA_DIR"
     chmod 700 "$DATA_DIR" || fail "cannot secure MA data directory: $DATA_DIR"
+    if [ ! -s "$DATA_DIR/settings.json" ]; then
+        cat >"$DATA_DIR/settings.json" <<'EOF'
+{
+  "providers": {
+    "snapcast": {
+      "values": {
+        "snapcast_use_external_server": true,
+        "snapcast_server_host": "127.0.0.1"
+      },
+      "type": "player",
+      "domain": "snapcast",
+      "instance_id": "snapcast",
+      "enabled": true,
+      "name": "Snapcast",
+      "default_name": "Snapcast",
+      "last_error": null,
+      "setup_data": {}
+    }
+  }
+}
+EOF
+        chmod 600 "$DATA_DIR/settings.json"
+    fi
     "$DOCKER" create \
         --name "$NAME" \
         --network host \
