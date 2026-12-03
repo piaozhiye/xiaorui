@@ -1015,8 +1015,11 @@ def control(conn, action, *, query=None, volume=None, position_seconds=None):
                         search_args["providers"] = provider_ids
                     results = ma.command("music/search", search_args, timeout=_SEARCH_TIMEOUT)
                     track = _choose_track(results, song)
+                media_target = (track.get("uri")
+                                if isinstance(track.get("uri"), str) and track["uri"].strip()
+                                else track)
                 ma.command("player_queues/play_media", {
-                    "queue_id": queue_id, "media": track, "option": "replace",
+                    "queue_id": queue_id, "media": media_target, "option": "replace",
                     "start_from_beginning": True,
                 }, timeout=_PLAY_MEDIA_TIMEOUT)
                 title = str(track.get("name", track.get("title", song)))
