@@ -31,7 +31,8 @@ _ACTIONS = {"play", "pause", "resume", "stop", "next", "previous",
             "seek", "shuffle_toggle", "repeat_cycle"}
 _SOURCE_PREFIXES = (
     ("QQ音乐的", "qqmusic"), ("QQ音乐", "qqmusic"),
-    ("网易云音乐", "netease"), ("网易云", "netease"),
+    ("网易云音乐的", "netease"), ("网易云音乐", "netease"),
+    ("网易云的", "netease"), ("网易云", "netease"),
 )
 
 
