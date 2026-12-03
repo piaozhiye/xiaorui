@@ -50,6 +50,13 @@ case "${1:-start}" in
             echo "xiaorui-ma-server: service script missing; skipping"
             exit 0
         fi
+        # On first factory boot, docker load of the preloaded MA tarball takes
+        # ~2 minutes; run it in the background so S99xiaorui-ui starts right away.
+        if [ -f "${XR_MA_PRELOAD_IMAGE_TAR:-/userdata/xiaorui/ma-server-image.tar.gz}" ]; then
+            echo "xiaorui-ma-server: preloaded image present; deferring startup to background"
+            schedule_retry
+            exit 0
+        fi
         if ! XR_MA_DNS_WAIT_SECONDS=${XR_MA_DNS_BOOT_WAIT_SECONDS:-10} "$SERVICE" start; then
             echo "xiaorui-ma-server: could not start MA; continuing boot without MA" >&2
             schedule_retry
