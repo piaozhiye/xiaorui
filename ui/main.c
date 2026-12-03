@@ -3237,7 +3237,7 @@ static void *ma_login_worker(void *unused) {
         }
         if (strcmp(stype, "abort") == 0 || strcmp(stype, "error") == 0) {
             snprintf(ma_login_status_text, sizeof(ma_login_status_text),
-                     "登录已取消或超时，请关闭后重试");
+                     "%.140s", reason[0] ? reason : "登录已取消或超时，请关闭后重试");
             ma_login_dirty = true;
             ma_login_active = false;
             pthread_mutex_unlock(&ma_login_mutex);

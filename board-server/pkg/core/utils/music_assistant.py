@@ -659,6 +659,14 @@ _SUPPORTED_MUSIC_SOURCES = (
     ("qqmusic", "QQ 音乐"),
     ("neteasecloudmusic", "网易云音乐"),
 )
+_ACTIVE_FLOW_META = {}
+
+
+def _provider_count(ma, domain):
+    return sum(
+        1 for p in _as_items(ma.command("providers"))
+        if isinstance(p, dict) and p.get("domain") == domain
+    )
 
 
 def list_music_sources(conn):
@@ -692,6 +700,7 @@ def start_music_source_login(conn, domain, method="qq"):
         raise MusicAssistantError("不支持的音乐平台")
     cfg = _get_config(conn)
     def _start(ma):
+        before_count = _provider_count(ma, domain)
         step = ma.command("config/providers/setup", {
             "provider_domain": domain,
         }, timeout=15.0)
@@ -717,8 +726,11 @@ def start_music_source_login(conn, domain, method="qq"):
             }, timeout=20.0)
         if not isinstance(step, dict):
             raise MusicAssistantError("获取登录二维码失败")
+        fid = step.get("flow_id") or flow_id or ""
+        if fid:
+            _ACTIVE_FLOW_META[fid] = (domain, before_count)
         return {
-            "flow_id": step.get("flow_id") or flow_id or "",
+            "flow_id": fid,
             "type": step.get("type") or "",
             "step_id": step.get("step_id") or "",
             "image": step.get("image") or "",
@@ -733,14 +745,35 @@ def poll_music_source_login(conn, flow_id):
     """Poll an in-progress MA QR login flow."""
     if not isinstance(flow_id, str) or not flow_id.strip():
         raise MusicAssistantError("登录会话无效")
+    fid = flow_id.strip()
     cfg = _get_config(conn)
     def _poll(ma):
-        step = ma.command("config/flows/get", {"flow_id": flow_id.strip()}, timeout=10.0)
+        try:
+            step = ma.command("config/flows/get", {"flow_id": fid}, timeout=10.0)
+        except MusicAssistantError as exc:
+            msg = str(exc).lower()
+            if "unknown" in msg or "finished" in msg:
+                meta = _ACTIVE_FLOW_META.pop(fid, None)
+                if meta:
+                    domain, before_count = meta
+                    if _provider_count(ma, domain) > before_count:
+                        return {
+                            "flow_id": fid, "type": "finish", "step_id": "finish",
+                            "image": "", "reason": "", "errors": {},
+                        }
+                return {
+                    "flow_id": fid, "type": "abort", "step_id": "abort",
+                    "image": "", "reason": "登录未完成（可能已取消或账号登录设备数超限）", "errors": {},
+                }
+            raise
         if not isinstance(step, dict):
             raise MusicAssistantError("查询登录状态失败")
+        stype = step.get("type") or ""
+        if stype in ("finish", "abort", "error"):
+            _ACTIVE_FLOW_META.pop(fid, None)
         return {
-            "flow_id": step.get("flow_id") or flow_id.strip(),
-            "type": step.get("type") or "",
+            "flow_id": step.get("flow_id") or fid,
+            "type": stype,
             "step_id": step.get("step_id") or "",
             "image": step.get("image") or "",
             "reason": step.get("reason") or "",
