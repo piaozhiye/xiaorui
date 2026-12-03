@@ -13,6 +13,7 @@ import random
 import re
 import ssl
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -113,12 +114,57 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import pyqrcode
 
 
+def _current_global_ipv4s():
+    try:
+        proc = subprocess.run(
+            ["ip", "-4", "-o", "addr", "show", "scope", "global"],
+            capture_output=True, text=True, timeout=2.0, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    ips = []
+    for line in (proc.stdout or "").splitlines():
+        parts = line.split()
+        for idx, token in enumerate(parts):
+            if token == "inet" and idx + 1 < len(parts):
+                ip = parts[idx + 1].split("/", 1)[0]
+                if ip and ip not in ips:
+                    ips.append(ip)
+    return ips
+
+
+def _refresh_lan_public_url(server, preferred_ip=""):
+    """Keep pairing QR URL and allowed_hosts synced when eth0/wlan0 IP changes."""
+    current_url = getattr(server, "music_public_url", "") or ""
+    if not current_url:
+        return
+    parsed = urllib.parse.urlsplit(current_url)
+    old_host = parsed.hostname or ""
+    if not old_host or old_host in ("127.0.0.1", "localhost", "::1"):
+        return
+    new_ip = preferred_ip.strip() if isinstance(preferred_ip, str) else ""
+    if not new_ip:
+        ips = _current_global_ipv4s()
+        if not ips or old_host in ips:
+            return
+        new_ip = ips[0]
+    if not new_ip or new_ip == old_host:
+        return
+    port_part = f":{parsed.port}" if parsed.port else ""
+    server.music_public_url = f"{parsed.scheme}://{new_ip}{port_part}"
+    allowed = getattr(server, "music_allowed_hosts", None)
+    if isinstance(allowed, set):
+        allowed.add(new_ip.lower())
+
+
 def _sync_pairing_display(server):
     """Publish the current one-time pairing data for the local screen UI."""
     pairing = getattr(server, "pairing_auth", None)
     path = getattr(server, "pairing_display_file", None)
     if pairing is None or path is None:
         return
+    if getattr(server, "auto_refresh_lan_ip", False):
+        _refresh_lan_public_url(server)
     with _PAIRING_DISPLAY_LOCK:
         with pairing._lock:
             code = pairing.code or ""
@@ -1813,6 +1859,9 @@ class LoopbackVoiceHandler(Handler):
             ssid = request.get("ssid", "")
             password = request.get("password", "")
             result = wifi_control.wifi_connect(ssid, password)
+            if result.get("ok") and result.get("ip"):
+                _refresh_lan_public_url(self.server, preferred_ip=result["ip"])
+                _sync_pairing_display(self.server)
             code = 200 if result.get("ok") else 400
             return self._send(code, "application/json; charset=utf-8",
                               json.dumps(result, ensure_ascii=False))
@@ -1982,6 +2031,7 @@ def main():
     server.music_allowed_hosts = allowed_hosts
     server.music_tls_enabled = bool(args.tls_cert)
     server.music_public_url = args.public_url.rstrip("/")
+    server.auto_refresh_lan_ip = True
     server.pairing_display_file = (pathlib.Path(args.pairing_display_file)
                                    if args.pairing_display_file else None)
     server.pairing_rotate_request_file = (pathlib.Path(args.pairing_rotate_request_file)
