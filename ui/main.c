@@ -3494,32 +3494,42 @@ static void build_settings(lv_obj_t *screen) {
     pairing_set_layout(false);
     (void)pairing_refresh_button;
 
-    settings_ma_card = panel(settings_page, 64, 560, 952, 360, 0x232c3e, 28);
+    settings_ma_card = panel(settings_page, 64, 560, 952, 430, 0x232c3e, 28);
     accent_card(settings_ma_card, 0xf0b36f);
-    label(settings_ma_card, "Music Assistant", 40, 24, 850,
+    label(settings_ma_card, "音乐账号与曲库", 36, 22, 320,
           title_font.font, 0xf1d2a1);
+    settings_ma_status = label(settings_ma_card, "正在检查板端服务…", 356, 28,
+                               500, body_font.font, 0x82c6b0);
+    qq_wx_login_button = button(settings_ma_card, "QQ音乐(微信扫码)", 36, 82, 400,
+                                open_qq_wx_login_clicked, NULL);
+    lv_obj_set_height(qq_wx_login_button, 64);
+    lv_obj_set_style_bg_color(qq_wx_login_button, lv_color_hex(0x1f4b3a), 0);
+    lv_obj_set_style_border_color(qq_wx_login_button, lv_color_hex(0x52c48c), 0);
+    qq_qq_login_button = button(settings_ma_card, "QQ音乐(QQ扫码)", 454, 82, 400,
+                                open_qq_qq_login_clicked, NULL);
+    lv_obj_set_height(qq_qq_login_button, 64);
+    lv_obj_set_style_bg_color(qq_qq_login_button, lv_color_hex(0x1f3d58), 0);
+    lv_obj_set_style_border_color(qq_qq_login_button, lv_color_hex(0x69b4f0), 0);
     settings_ma_qr_canvas = lv_canvas_create(settings_ma_card);
     lv_canvas_set_buffer(settings_ma_qr_canvas, settings_ma_qr_pixels,
                          SETTINGS_MA_QR_SIZE, SETTINGS_MA_QR_SIZE,
                          LV_IMG_CF_TRUE_COLOR);
-    lv_obj_set_pos(settings_ma_qr_canvas, 40, 88);
+    lv_obj_set_pos(settings_ma_qr_canvas, 36, 174);
     lv_obj_add_flag(settings_ma_qr_canvas, LV_OBJ_FLAG_HIDDEN);
-    settings_ma_status = label(settings_ma_card, "正在检查板端服务…", 290, 84,
-                               620, body_font.font, 0x82c6b0);
     label(settings_ma_card,
-          "手机扫码打开 MA 网页曲库与音乐源管理，\n"
-          "请让手机和小瑞连接同一局域网。",
-          290, 140, 620, tag_font, 0xa9b5c5);
+          "专业用户可扫码免密进入 MA 后台，\n"
+          "管理更多音乐源与曲库（需同局域网）。",
+          278, 178, 580, tag_font, 0xa9b5c5);
     settings_ma_url_label = label(settings_ma_card, "等待服务和局域网就绪…",
-                                   290, 246, 620, tag_font, 0xf0b36f);
-    settings_ma_admin_label = label(settings_ma_card, "", 290, 296, 620,
+                                   278, 266, 580, tag_font, 0xf0b36f);
+    settings_ma_admin_label = label(settings_ma_card, "", 278, 330, 580,
                                      tag_font, 0xf1d2a1);
     refresh_settings_ma(monotonic_ms());
 
-    lv_obj_t *details = panel(settings_page, 64, 1580, 952, 550, 0x1b2939, 28);
+    lv_obj_t *details = panel(settings_page, 64, 1580, 952, 460, 0x1b2939, 28);
     settings_device_card = details;
     accent_card(details, 0xb59ce8);
-    settings_dev_title = label(details, "设备与维护", 40, 38, 800, title_font.font, 0xdce5e4);
+    settings_dev_title = label(details, "设备与网络", 40, 32, 800, title_font.font, 0xdce5e4);
     settings_dev_net_cap = label(details, "网络连接", 40, 110, 280, body_font.font, 0x8ca5aa);
     settings_network_status = label(details, "正在检查网络…", 320, 110, 560, body_font.font, 0x82c6b0);
     settings_dev_svc_cap = label(details, "语音服务", 40, 180, 280, body_font.font, 0x8ca5aa);
@@ -3537,17 +3547,7 @@ static void build_settings(lv_obj_t *screen) {
     lv_obj_set_height(orientation_toggle, 72);
     diagnostics_toggle = button(details, "运行信息", 636, 312, 276,
                                 toggle_diagnostics, NULL);
-    lv_obj_set_height(diagnostics_toggle, 72);
-    qq_wx_login_button = button(details, "QQ音乐(微信扫码)", 40, 400, 424,
-                                open_qq_wx_login_clicked, NULL);
-    lv_obj_set_height(qq_wx_login_button, 72);
-    lv_obj_set_style_bg_color(qq_wx_login_button, lv_color_hex(0x1f4b3a), 0);
-    lv_obj_set_style_border_color(qq_wx_login_button, lv_color_hex(0x52c48c), 0);
-    qq_qq_login_button = button(details, "QQ音乐(QQ扫码)", 488, 400, 424,
-                                open_qq_qq_login_clicked, NULL);
-    lv_obj_set_height(qq_qq_login_button, 72);
-    lv_obj_set_style_bg_color(qq_qq_login_button, lv_color_hex(0x1f3d58), 0);
-    lv_obj_set_style_border_color(qq_qq_login_button, lv_color_hex(0x69b4f0), 0);
+    lv_obj_add_flag(diagnostics_toggle, LV_OBJ_FLAG_HIDDEN);
     netease_login_button = button(details, "网易云音乐", 636, 400, 276,
                                   open_netease_login_clicked, NULL);
     lv_obj_add_flag(netease_login_button, LV_OBJ_FLAG_HIDDEN);
@@ -5124,83 +5124,79 @@ static void apply_layout(void) {
         lv_obj_set_pos(settings_heading_label, 40, 12);
         lv_obj_set_pos(settings_subtitle_label, 520, 38);
 
-        /* Left Top: Sound card (380px tall -> 92..472) */
+        /* Left Top: Sound card (430px tall -> 92..522) */
+        lv_obj_clear_flag(settings_page, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_pos(settings_sound_card, 40, 92);
-        lv_obj_set_size(settings_sound_card, set_col_w, 380);
+        lv_obj_set_size(settings_sound_card, set_col_w, 430);
 
-        lv_obj_set_pos(settings_master_section, 20, 64);
-        lv_obj_set_size(settings_master_section, sec_w, 148);
-        lv_obj_set_pos(volume_label, sec_w - 360, 10);
+        lv_obj_set_pos(settings_master_section, 20, 74);
+        lv_obj_set_size(settings_master_section, sec_w, 162);
+        lv_obj_set_pos(volume_label, sec_w - 360, 14);
         lv_obj_set_width(volume_label, 336);
         lv_obj_set_style_text_align(volume_label, LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_set_pos(volume_slider, 28, 96);
+        lv_obj_set_pos(volume_slider, 28, 102);
         lv_obj_set_size(volume_slider, slider_w, 18);
-        lv_obj_set_pos(settings_master_min_label, 28, 118);
-        lv_obj_set_pos(settings_master_mid_label, 28 + slider_w / 2 - 20, 118);
-        lv_obj_set_pos(settings_master_max_label, sec_w - 76, 118);
+        lv_obj_set_pos(settings_master_min_label, 28, 126);
+        lv_obj_set_pos(settings_master_mid_label, 28 + slider_w / 2 - 20, 126);
+        lv_obj_set_pos(settings_master_max_label, sec_w - 76, 126);
 
-        lv_obj_set_pos(settings_voice_section, 20, 222);
-        lv_obj_set_size(settings_voice_section, sec_w, 148);
-        lv_obj_set_pos(tts_volume_label, sec_w - 360, 10);
+        lv_obj_set_pos(settings_voice_section, 20, 248);
+        lv_obj_set_size(settings_voice_section, sec_w, 162);
+        lv_obj_set_pos(tts_volume_label, sec_w - 360, 14);
         lv_obj_set_width(tts_volume_label, 336);
         lv_obj_set_style_text_align(tts_volume_label, LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_set_pos(tts_volume_slider, 28, 96);
+        lv_obj_set_pos(tts_volume_slider, 28, 102);
         lv_obj_set_size(tts_volume_slider, slider_w, 18);
-        lv_obj_set_pos(settings_voice_min_label, 28, 118);
-        lv_obj_set_pos(settings_voice_mid_label, 28 + slider_w / 2 - 20, 118);
-        lv_obj_set_pos(settings_voice_max_label, sec_w - 76, 118);
+        lv_obj_set_pos(settings_voice_min_label, 28, 126);
+        lv_obj_set_pos(settings_voice_mid_label, 28 + slider_w / 2 - 20, 126);
+        lv_obj_set_pos(settings_voice_max_label, sec_w - 76, 126);
 
-        /* Left Bottom: Device + Music Login card (440px tall -> 492..932) */
-        lv_obj_set_pos(settings_device_card, 40, 492);
-        lv_obj_set_size(settings_device_card, set_col_w, 440);
-        lv_obj_set_pos(settings_dev_title, 36, 20);
-        lv_obj_set_pos(settings_dev_net_cap, 36, 76);
-        lv_obj_set_pos(settings_network_status, 240, 76);
-        lv_obj_set_pos(settings_dev_svc_cap, 36, 128);
-        lv_obj_set_pos(service_label, 240, 128);
-        lv_obj_set_pos(settings_dev_state_cap, 36, 180);
-        lv_obj_set_pos(detail_volume, 240, 180);
+        /* Left Bottom: Device & Network card (382px tall -> 542..924) */
+        lv_obj_set_pos(settings_device_card, 40, 542);
+        lv_obj_set_size(settings_device_card, set_col_w, 382);
+        lv_obj_set_pos(settings_dev_title, 36, 24);
+        lv_obj_set_pos(settings_dev_net_cap, 36, 86);
+        lv_obj_set_pos(settings_network_status, 240, 86);
+        lv_obj_set_pos(settings_dev_svc_cap, 36, 142);
+        lv_obj_set_pos(service_label, 240, 142);
+        lv_obj_set_pos(settings_dev_state_cap, 36, 198);
+        lv_obj_set_pos(detail_volume, 240, 198);
         {
-            int btn_gap = 18;
-            int btn_w = (set_col_w - 72 - btn_gap * 2) / 3;
+            int btn_gap = 20;
+            int btn_w = (set_col_w - 72 - btn_gap) / 2;
             if (wifi_settings_button) {
-                lv_obj_set_pos(wifi_settings_button, 36, 240);
-                lv_obj_set_size(wifi_settings_button, btn_w, 64);
+                lv_obj_set_pos(wifi_settings_button, 36, 274);
+                lv_obj_set_size(wifi_settings_button, btn_w, 72);
             }
             if (orientation_toggle) {
-                lv_obj_set_pos(orientation_toggle, 36 + btn_w + btn_gap, 240);
-                lv_obj_set_size(orientation_toggle, btn_w, 64);
+                lv_obj_set_pos(orientation_toggle, 36 + btn_w + btn_gap, 274);
+                lv_obj_set_size(orientation_toggle, btn_w, 72);
                 lv_obj_t *cap = lv_obj_get_child(orientation_toggle, 0);
                 if (cap) lv_label_set_text(cap, "切换竖屏");
             }
-            lv_obj_set_pos(diagnostics_toggle, 36 + (btn_w + btn_gap) * 2, 240);
-            lv_obj_set_size(diagnostics_toggle, btn_w, 64);
-            int music_btn_w = (set_col_w - 72 - btn_gap) / 2;
+            lv_obj_add_flag(diagnostics_toggle, LV_OBJ_FLAG_HIDDEN);
             if (qq_wx_login_button) {
-                lv_obj_set_pos(qq_wx_login_button, 36, 326);
-                lv_obj_set_size(qq_wx_login_button, music_btn_w, 72);
+                lv_obj_set_pos(qq_wx_login_button, 36, 82);
+                lv_obj_set_size(qq_wx_login_button, btn_w, 64);
             }
             if (qq_qq_login_button) {
-                lv_obj_set_pos(qq_qq_login_button, 36 + music_btn_w + btn_gap, 326);
-                lv_obj_set_size(qq_qq_login_button, music_btn_w, 72);
+                lv_obj_set_pos(qq_qq_login_button, 36 + btn_w + btn_gap, 82);
+                lv_obj_set_size(qq_qq_login_button, btn_w, 64);
             }
             if (netease_login_button)
                 lv_obj_add_flag(netease_login_button, LV_OBJ_FLAG_HIDDEN);
         }
 
-        /* Exit button hidden in product mode; space used by Device + Music Login card. */
+        /* Right Top: Music Accounts & Library (92..522, h=430) */
+        lv_obj_set_pos(settings_ma_card, set_right_x, 92);
+        lv_obj_set_size(settings_ma_card, set_col_w, 430);
+        /* Right Bottom: Phone Pairing & Control (542..924, h=382) */
+        lv_obj_set_pos(settings_pairing_card, set_right_x, 542);
+        lv_obj_set_size(settings_pairing_card, set_col_w, 382);
+
+        lv_obj_add_flag(settings_notice_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(settings_exit_button, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(settings_exit_hint, LV_OBJ_FLAG_HIDDEN);
-
-        /* Right Column: Pairing (92..452) + MA (472..832) + Notices (858..934) */
-        lv_obj_set_pos(settings_pairing_card, set_right_x, 92);
-        lv_obj_set_size(settings_pairing_card, set_col_w, 360);
-        lv_obj_set_pos(settings_ma_card, set_right_x, 472);
-        lv_obj_set_size(settings_ma_card, set_col_w, 360);
-        lv_obj_set_pos(settings_notice_label, set_right_x, 856);
-        lv_obj_set_width(settings_notice_label, set_col_w);
-        lv_obj_set_pos(settings_exit_hint, set_right_x, 900);
-        lv_obj_set_width(settings_exit_hint, set_col_w);
     }
 
     home_soundscape_drawn = false;
