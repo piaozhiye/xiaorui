@@ -772,6 +772,36 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, "application/json; charset=utf-8",
                               json.dumps({"ok": True, **catalog.connection_settings()},
                                          ensure_ascii=False))
+        if request_path == "/api/ma/sources":
+            catalog = getattr(self.server, "ma_catalog", None)
+            if catalog is None:
+                return self._send(503, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"音乐账号服务不可用"}')
+            try:
+                client, conn = catalog._client()
+                sources = client.list_music_sources(conn)
+                return self._send(200, "application/json; charset=utf-8",
+                                  json.dumps({"ok": True, "sources": sources}, ensure_ascii=False))
+            except Exception as exc:
+                return self._send(503, "application/json; charset=utf-8",
+                                  json.dumps({"ok": False, "error": _music_assistant_library_error(exc)},
+                                             ensure_ascii=False))
+        if request_path == "/api/ma/sources/login":
+            catalog = getattr(self.server, "ma_catalog", None)
+            if catalog is None:
+                return self._send(503, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"音乐账号服务不可用"}')
+            params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            flow_id = (params.get("flow_id") or [""])[0].strip()
+            try:
+                client, conn = catalog._client()
+                step = client.poll_music_source_login(conn, flow_id)
+                return self._send(200, "application/json; charset=utf-8",
+                                  json.dumps({"ok": True, **step}, ensure_ascii=False))
+            except Exception as exc:
+                return self._send(400, "application/json; charset=utf-8",
+                                  json.dumps({"ok": False, "error": _music_assistant_library_error(exc)},
+                                             ensure_ascii=False))
         if request_path in ("/api/ma/library", "/api/ma/status",
                             "/api/ma/playlists", "/api/ma/playlist/tracks"):
             status, result = _music_assistant_get(
@@ -986,6 +1016,32 @@ class Handler(BaseHTTPRequestHandler):
                                              ensure_ascii=False))
             return self._send(200, "application/json; charset=utf-8",
                               json.dumps(result, ensure_ascii=False))
+        if request_path in ("/api/ma/sources/login", "/api/ma/sources/remove"):
+            request = self._read_json_request()
+            if isinstance(request, tuple):
+                return
+            if not isinstance(request, dict):
+                return self._send(400, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"请求必须是 JSON 对象"}')
+            catalog = getattr(self.server, "ma_catalog", None)
+            if catalog is None:
+                return self._send(503, "application/json; charset=utf-8",
+                                  '{"ok":false,"error":"音乐账号服务不可用"}')
+            try:
+                client, conn = catalog._client()
+                if request_path == "/api/ma/sources/login":
+                    step = client.start_music_source_login(
+                        conn, str(request.get("domain") or ""),
+                        str(request.get("method") or "qq"))
+                    return self._send(200, "application/json; charset=utf-8",
+                                      json.dumps({"ok": True, **step}, ensure_ascii=False))
+                client.remove_music_source(conn, str(request.get("instance_id") or ""))
+                return self._send(200, "application/json; charset=utf-8",
+                                  '{"ok":true}')
+            except Exception as exc:
+                return self._send(400, "application/json; charset=utf-8",
+                                  json.dumps({"ok": False, "error": _music_assistant_library_error(exc)},
+                                             ensure_ascii=False))
         if request_path == "/api/voice-volume":
             request = self._read_json_request()
             if isinstance(request, tuple):

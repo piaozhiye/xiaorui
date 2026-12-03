@@ -630,7 +630,8 @@ def auto_provision_local(
     except Exception as exc:
         return {"ok": False, "action": "login_failed", "error": type(exc).__name__}
 
-    # Always ensure local external Snapcast (127.0.0.1) is enabled.
+    # Always ensure local external Snapcast (127.0.0.1) is enabled, and disable
+    # smart_fades (its PyTorch model download is slow/unreliable and heavy on ARM).
     try:
         ws_url = _websocket_url(target_url)
         with websocket_connect(ws_url, open_timeout=4, close_timeout=1,
@@ -638,6 +639,10 @@ def auto_provision_local(
             ma = _MAConnection(ws)
             ma.command("auth", {"token": token, "device_name": token_name})
             _ensure_external_snapcast_best_effort(ma)
+            try:
+                ma.command("config/providers/remove", {"instance_id": "smart_fades"}, timeout=8.0)
+            except Exception:
+                pass
     except Exception:
         pass
 
@@ -648,6 +653,111 @@ def auto_provision_local(
     except OSError:
         pass
     return {"ok": True, "action": "provisioned", "base_url": target_url, "username": target_user}
+
+
+_SUPPORTED_MUSIC_SOURCES = (
+    ("qqmusic", "QQ 音乐"),
+    ("neteasecloudmusic", "网易云音乐"),
+)
+
+
+def list_music_sources(conn):
+    """Return binding status for supported consumer music providers."""
+    cfg = _get_config(conn)
+    def _list(ma):
+        providers = _as_items(ma.command("providers"))
+        by_domain = {}
+        for p in providers:
+            if isinstance(p, dict) and p.get("type") == "music":
+                by_domain.setdefault(str(p.get("domain") or ""), []).append(p)
+        sources = []
+        for domain, label in _SUPPORTED_MUSIC_SOURCES:
+            matches = by_domain.get(domain, [])
+            active = matches[0] if matches else None
+            sources.append({
+                "domain": domain,
+                "label": label,
+                "bound": active is not None,
+                "available": bool(active and active.get("available", True)),
+                "instance_id": str(active.get("instance_id") or "") if active else "",
+            })
+        return sources
+    return _run_with_ma(cfg, "小瑞音乐", _list, retry_on_disconnect=True)
+
+
+def start_music_source_login(conn, domain, method="qq"):
+    """Start MA's QR login setup flow for qqmusic or neteasecloudmusic."""
+    allowed = {d for d, _ in _SUPPORTED_MUSIC_SOURCES}
+    if domain not in allowed:
+        raise MusicAssistantError("不支持的音乐平台")
+    cfg = _get_config(conn)
+    def _start(ma):
+        step = ma.command("config/providers/setup", {
+            "provider_domain": domain,
+        }, timeout=15.0)
+        if not isinstance(step, dict):
+            raise MusicAssistantError("音乐平台登录流程初始化失败")
+        flow_id = step.get("flow_id")
+        if step.get("type") == "form" and flow_id:
+            values = {}
+            entries = step.get("entries") or []
+            if domain == "qqmusic":
+                values["method"] = "wx" if method == "wx" else "qq"
+            else:
+                for entry in entries:
+                    if isinstance(entry, dict) and entry.get("key"):
+                        val = entry.get("value")
+                        if val is None:
+                            val = entry.get("default_value")
+                        if val is not None:
+                            values[entry["key"]] = val
+            step = ma.command("config/flows/submit", {
+                "flow_id": flow_id,
+                "values": values,
+            }, timeout=20.0)
+        if not isinstance(step, dict):
+            raise MusicAssistantError("获取登录二维码失败")
+        return {
+            "flow_id": step.get("flow_id") or flow_id or "",
+            "type": step.get("type") or "",
+            "step_id": step.get("step_id") or "",
+            "image": step.get("image") or "",
+            "url": step.get("url") or "",
+            "reason": step.get("reason") or "",
+            "errors": step.get("errors") or {},
+        }
+    return _run_with_ma(cfg, "小瑞音乐", _start, retry_on_disconnect=True)
+
+
+def poll_music_source_login(conn, flow_id):
+    """Poll an in-progress MA QR login flow."""
+    if not isinstance(flow_id, str) or not flow_id.strip():
+        raise MusicAssistantError("登录会话无效")
+    cfg = _get_config(conn)
+    def _poll(ma):
+        step = ma.command("config/flows/get", {"flow_id": flow_id.strip()}, timeout=10.0)
+        if not isinstance(step, dict):
+            raise MusicAssistantError("查询登录状态失败")
+        return {
+            "flow_id": step.get("flow_id") or flow_id.strip(),
+            "type": step.get("type") or "",
+            "step_id": step.get("step_id") or "",
+            "image": step.get("image") or "",
+            "reason": step.get("reason") or "",
+            "errors": step.get("errors") or {},
+        }
+    return _run_with_ma(cfg, "小瑞音乐", _poll, retry_on_disconnect=True)
+
+
+def remove_music_source(conn, instance_id):
+    """Remove a bound music provider instance from MA."""
+    if not isinstance(instance_id, str) or not instance_id.strip():
+        raise MusicAssistantError("音乐源标识无效")
+    cfg = _get_config(conn)
+    def _remove(ma):
+        ma.command("config/providers/remove", {"instance_id": instance_id.strip()}, timeout=12.0)
+        return True
+    return _run_with_ma(cfg, "小瑞音乐", _remove, retry_on_disconnect=True)
 
 
 def _validate_connection_config(cfg):
