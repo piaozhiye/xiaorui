@@ -1,0 +1,37 @@
+[Unit]
+Description=Xiaorui Snapcast Music Control Center (RK3588 :8765 / voice :8766)
+After=network-online.target snapserver.service
+Wants=snapserver.service
+
+[Service]
+Type=simple
+Environment="XR_MUSIC_UI_BIND=0.0.0.0"
+Environment="XR_MUSIC_UI_PORT=8765"
+Environment="XR_MUSIC_VOICE_CONTROL_PORT=8766"
+Environment="XR_SNAPCAST_CONTROL_HOST=127.0.0.1"
+Environment="XR_SNAPCAST_CONTROL_PORT=1780"
+Environment="XR_FFMPEG=/usr/bin/ffmpeg"
+ExecStartPre=/bin/mkdir -p /data/xiaorui/snapcast/state /userdata/xiaorui/music-library /userdata/xiaorui/music-uploads /tmp/xiaorui-music-pipes
+ExecStart=/bin/sh -c '\
+  LAN_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk "{for(i=1;i<=NF;i++) if(\$i==\"src\") {print \$(i+1); exit}}"); \
+  [ -z "$LAN_IP" ] && LAN_IP=$(hostname -I 2>/dev/null | awk "{print \$1}"); \
+  ALLOWED="127.0.0.1,localhost${LAN_IP:+,$LAN_IP}"; \
+  exec /data/gwvenv/bin/python /data/xiaorui/snapcast/center/server.py \
+    --bind 0.0.0.0 \
+    --port 8765 \
+    --voice-control-port 8766 \
+    --snapcast-host 127.0.0.1 \
+    --snapcast-port 1780 \
+    --state-file /data/xiaorui/snapcast/state/sessions.json \
+    --pairing-state-file /data/xiaorui/snapcast/state/pairing.json \
+    --pairing-code-file /data/xiaorui/snapcast/state/pairing.code \
+    --allowed-hosts "$ALLOWED" \
+    --music-root /userdata/xiaorui/music-library \
+    --music-upload-root /userdata/xiaorui/music-uploads \
+    --music-fifo-root /tmp/xiaorui-music-pipes \
+    --ffmpeg /usr/bin/ffmpeg'
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

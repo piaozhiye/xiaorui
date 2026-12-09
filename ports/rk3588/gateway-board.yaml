@@ -89,6 +89,12 @@ VAD:
     min_silence_duration_ms: 200
 
 plugins:
+  snapcast_music:
+    enabled: true
+    base_url: "http://127.0.0.1:8766"
+  music_assistant:
+    enabled: false
+    player_name: "xiaorui-rk3588"
   play_music:
     music_dir: "/data/xiaorui-gateway/server/music"
     music_ext:

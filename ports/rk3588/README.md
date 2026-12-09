@@ -9,10 +9,11 @@
 共享核心（`board/` C 前端、`board-server/` Python 网关）不按 SoC 分叉，RK3588 全部平台差异收敛在本目录：
 
 * **采集**：`hw:rockchipes8388,0`（48kHz/2ch）→ 前端 `XR_MIC_MODE=es8388` 内置 72-tap FIR 抗混叠 ÷3 → 16kHz/mono → CPU KWS（sherpa-onnx 3.3M）+ 双门限 VAD。
-* **识别 / 合成**：板内网关 `:8001`（SileroVAD + SenseVoice CPU ASR + Matcha zh-baker CPU TTS）。
-* **本地大脑**：板内 RKLLM 服务 `:8112`，在 RK3588 3 核 NPU 上运行 `Qwen2.5-1.5B-Instruct (w8a8)`。
-* **播放**：Matcha 24kHz/mono → `xr_spk`（ALSA `plug` → `hw:rockchipes8388,0` 48kHz/2ch）→ 板载喇叭；`/etc/asound.conf` 不覆盖 `pcm.!default`，不破坏桌面 PipeWire。
-* **存储与自启**：Debian 12 默认无 `/data`，部署脚本自动将 `/data` 软链到 `/userdata/xiaorui-data`；开机自启由 `systemd` 管理（`xiaorui-llm` → `xiaorui-gateway` → `xiaorui-live`）。
+* **识别 / 合成**：板内网关 `:8001`（SileroVAD + **RockASR2** `LLMASR` NPU Domain 0 + **RockTTS** NPU Domain 0，与 RKLLM 无锁并发）。
+* **本地大脑**：板内 RKLLM 服务 `:8112`，在 RK3588 3 核 NPU **IOMMU Domain 1** (`XR_RKLLM_DOMAIN_ID=1`) 上运行 `Qwen3.5-2B (w8a8)`（同时兼容 `Qwen2.5-1.5B` / `Qwen3.5-4B`）。
+* **播放**：24kHz/mono → `xr_spk`（ALSA `dmix` `period_size=5760, buffer_size=115200` → `hw:rockchipes8388,0` 48kHz/2ch，`pmdown_time=-1` 消爆音）→ 板载喇叭；语音与 `snapclient` 并发混音，且 `/etc/asound.conf` 不覆盖 `pcm.!default`，不破坏桌面音频。
+* **多房间音乐**：Docker `ghcr.io/music-assistant/server:2.10.13` (`:8095`) + `snapserver` (`:1704/:1705/:1780`) + `snapclient` (`xiaorui-rk3588` → `xr_spk`) + `xiaorui-snapcast-center`（手机控制页 `:8765` + 本机语音桥 `:8766`）。
+* **存储与自启**：Debian 12 默认无 `/data`，部署脚本自动将 `/data` 软链到 `/userdata/xiaorui-data`；开机自启由 `systemd` 管理（`xiaorui-llm` / `xiaorui-gateway` / `xiaorui-live` / `docker` / `snapserver` / `snapclient` / `xiaorui-snapcast-center`）。
 
 ## 1. 转换 RK3588 本地大模型（PC 侧）
 
@@ -34,7 +35,30 @@ bash ports/rk3588/deploy.sh [ADB_SERIAL]
 
 如本机 `sherpa-onnx` aarch64 构建目录不同，可显式指定 `XR_SHERPA_BUILD` 或 `XR_SHERPA_LIB_DIR`。
 
-## 3. 日常运维与排查（板端）
+## 3. Docker Music Assistant + Snapcast 多房间音乐
+
+```bash
+# 1) 安装依赖
+apt-get install -y docker.io snapserver snapclient ffmpeg
+
+# 2) 启动 Music Assistant Server（数据落在 /userdata，host 网络）
+docker run -d --name music-assistant-server --restart unless-stopped \
+  --network host -e TZ=Asia/Shanghai \
+  -v /userdata/xiaorui/music-assistant:/data \
+  ghcr.io/music-assistant/server:2.10.13
+
+# 3) 配置 snapclient 走 xr_spk dmix
+echo 'SNAPCLIENT_OPTS="-h 127.0.0.1 -p 1704 --hostID xiaorui-rk3588 -s xr_spk"' > /etc/default/snapclient
+systemctl enable --now snapserver snapclient
+
+# 4) 启用小瑞音乐控制中心（:8765 手机页 + :8766 语音桥）
+cp ports/rk3588/xiaorui-snapcast-center.service /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now xiaorui-snapcast-center
+```
+
+访问入口：`http://<板端IP>:8095`（MA 后台）、`http://<板端IP>:8765`（小瑞手机控制页，配对码见 `/data/xiaorui/snapcast/state/pairing.code`）、`http://<板端IP>:1780`（Snapweb）。
+
+## 4. 日常运维与排查（板端）
 
 ```bash
 # 服务状态与控制
