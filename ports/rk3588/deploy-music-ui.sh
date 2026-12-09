@@ -106,6 +106,7 @@ if [ -r /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc ]; then
 fi
 adb_cmd push "$PORT/weston-drm.ini" /data/xiaorui-ui/weston-drm.ini
 adb_cmd push "$PORT/start-ui.sh" /data/xiaorui-ui/start-ui.sh
+adb_cmd push "$PORT/rotate-screen.sh" /data/xiaorui-ui/rotate-screen.sh
 adb_cmd push "$PORT/xiaorui-ui.service" /etc/systemd/system/xiaorui-ui.service
 
 tar -C "$ROOT" -cf - \
@@ -130,7 +131,7 @@ gcc -std=c11 -O2 -g -Wall -Wextra -Werror \
     -o /data/xiaorui-ui/xiaorui_ui.new
 mv /data/xiaorui-ui/xiaorui_ui.new /data/xiaorui-ui/xiaorui_ui
 rm -rf /tmp/ui-src
-chmod +x /data/xiaorui-ui/start-ui.sh
+chmod +x /data/xiaorui-ui/start-ui.sh /data/xiaorui-ui/rotate-screen.sh
 systemctl disable --now lightdm 2>/dev/null || true
 systemctl daemon-reload
 systemctl enable --now xiaorui-ui

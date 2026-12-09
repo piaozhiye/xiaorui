@@ -2552,6 +2552,17 @@ static void volume_changed(lv_event_t *event) {
     unsigned int value = (unsigned int)lv_slider_get_value(volume_slider);
     if (connected && !demo && xr_ui_client_command(XR_UI_VOLUME, value) != 0)
         lv_label_set_text(connection_label, "音量请求未发送，请稍后重试");
+    if (!demo) {
+        music_volume = (int)value;
+        if (music_volume_slider)
+            lv_slider_set_value(music_volume_slider, music_volume, LV_ANIM_OFF);
+        if (music_volume_percent_label) {
+            char text[16];
+            snprintf(text, sizeof(text), "%d%%", music_volume);
+            lv_label_set_text(music_volume_percent_label, text);
+        }
+        music_action("volume_set", music_volume);
+    }
 }
 
 static void tts_volume_changed(lv_event_t *event) {
@@ -4848,8 +4859,8 @@ static void apply_layout(void) {
         lv_obj_set_pos(settings_pairing_card, 64, 180);
         lv_obj_set_size(settings_pairing_card, 952, 360);
         lv_obj_set_pos(settings_ma_card, 64, 560);
-        lv_obj_set_size(settings_ma_card, 952, 360);
-        lv_obj_set_pos(settings_sound_card, 64, 960);
+        lv_obj_set_size(settings_ma_card, 952, 430);
+        lv_obj_set_pos(settings_sound_card, 64, 1014);
         lv_obj_set_size(settings_sound_card, 952, 590);
         lv_obj_set_pos(settings_master_section, 20, 76);
         lv_obj_set_size(settings_master_section, 912, 248);
@@ -4871,7 +4882,7 @@ static void apply_layout(void) {
         lv_obj_set_pos(settings_voice_min_label, 28, 194);
         lv_obj_set_pos(settings_voice_mid_label, 430, 194);
         lv_obj_set_pos(settings_voice_max_label, 790, 194);
-        lv_obj_set_pos(settings_device_card, 64, 1580);
+        lv_obj_set_pos(settings_device_card, 64, 1628);
         lv_obj_set_size(settings_device_card, 952, 550);
         lv_obj_set_pos(settings_dev_title, 40, 38);
         lv_obj_set_pos(settings_dev_net_cap, 40, 110);
