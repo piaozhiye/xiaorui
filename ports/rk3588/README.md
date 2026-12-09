@@ -58,7 +58,18 @@ systemctl daemon-reload && systemctl enable --now xiaorui-snapcast-center
 
 访问入口：`http://<板端IP>:8095`（MA 后台）、`http://<板端IP>:8765`（小瑞手机控制页，配对码见 `/data/xiaorui/snapcast/state/pairing.code`）、`http://<板端IP>:1780`（Snapweb）。
 
-## 4. 日常运维与排查（板端）
+## 4. 板载 1080×1920 LVGL 触摸屏 UI
+
+RK3588 Debian 12 保留现有 Xorg + XFCE 桌面，通过全屏嵌套 `weston --backend=x11-backend.so --use-pixman` 托管 `ui/`（LVGL 8.4 竖屏触摸界面），退出界面即返回桌面：
+
+```bash
+# 将 ui 产物与配置部署到 /data/xiaorui-ui/，然后启用服务
+cp ports/rk3588/weston-x11.ini ports/rk3588/start-ui.sh /data/xiaorui-ui/
+cp ports/rk3588/xiaorui-ui.service /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now xiaorui-ui
+```
+
+## 5. 日常运维与排查（板端）
 
 ```bash
 # 服务状态与控制
@@ -80,4 +91,4 @@ curl -sN http://127.0.0.1:8112/v1/chat/completions \
 
 * **云 + 端双模**：参照 RK3576 将 `XR_BACKEND=hybrid` 并起第二套云端网关实例。
 * **硬件 AEC / VQE 打断**：确认内核 ES8323 4ch 采集补丁与 `I2STDM Digital Loopback Mode` 后部署 `vendor/rkaudio-vqe`。
-* **触摸屏 UI**：当前桌面为 Xorg + XFCE，如需运行 `ui/`（LVGL + Wayland），可在桌面内起 Weston 窗口，或直接使用手机 Web 控制页。
+* **纯 DRM 产品态（可选）**：如需省出 ~350 MB 桌面内存，可停用 `lightdm` 并改用 `weston --backend=drm-backend.so`。

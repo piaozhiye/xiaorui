@@ -35,6 +35,9 @@ static struct {
     struct wl_shm *shm;
     struct wl_seat *seat;
     struct wl_touch *touch;
+    struct wl_pointer *pointer;
+    bool pointer_in_surface;
+    bool pointer_pressed;
     struct xdg_wm_base *shell;
     struct wl_surface *surface;
     struct xdg_surface *xdg_surface;
@@ -312,6 +315,117 @@ static const struct wl_touch_listener touch_listener = {
     .frame = touch_frame, .cancel = touch_cancel,
 };
 
+#define XR_BTN_LEFT 0x110
+
+static void pointer_enter(void *data, struct wl_pointer *pointer, uint32_t serial,
+                          struct wl_surface *surface, wl_fixed_t surface_x,
+                          wl_fixed_t surface_y) {
+    (void)data;
+    (void)pointer;
+    (void)serial;
+    port.pointer_in_surface = (surface == port.surface);
+    if (port.pointer_in_surface && !port.pressed)
+        set_point(surface_x, surface_y);
+}
+
+static void pointer_leave(void *data, struct wl_pointer *pointer, uint32_t serial,
+                          struct wl_surface *surface) {
+    (void)data;
+    (void)pointer;
+    (void)serial;
+    (void)surface;
+    port.pointer_in_surface = false;
+    if (port.pointer_pressed)
+    {
+        port.pointer_pressed = false;
+        port.pressed = false;
+        queue_touch();
+    }
+}
+
+static void pointer_motion(void *data, struct wl_pointer *pointer, uint32_t time,
+                           wl_fixed_t surface_x, wl_fixed_t surface_y) {
+    (void)data;
+    (void)pointer;
+    (void)time;
+    if (!port.pointer_in_surface || (port.pressed && !port.pointer_pressed))
+        return;
+    set_point(surface_x, surface_y);
+}
+
+static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t serial,
+                           uint32_t time, uint32_t button, uint32_t state) {
+    (void)data;
+    (void)pointer;
+    (void)serial;
+    (void)time;
+    if (button != XR_BTN_LEFT || !port.pointer_in_surface)
+        return;
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED)
+    {
+        if (port.pressed)
+            return;
+        port.pointer_pressed = true;
+        port.pressed = true;
+        queue_touch();
+        fprintf(stderr, "[ui] pointer down %d,%d\n", port.point.x, port.point.y);
+    }
+    else if (port.pointer_pressed)
+    {
+        port.pointer_pressed = false;
+        port.pressed = false;
+        queue_touch();
+    }
+}
+
+static void pointer_axis(void *data, struct wl_pointer *pointer, uint32_t time,
+                         uint32_t axis, wl_fixed_t value) {
+    (void)data;
+    (void)pointer;
+    (void)time;
+    (void)axis;
+    (void)value;
+}
+
+static void pointer_frame(void *data, struct wl_pointer *pointer) {
+    (void)data;
+    (void)pointer;
+}
+
+static void pointer_axis_source(void *data, struct wl_pointer *pointer, uint32_t axis_source) {
+    (void)data;
+    (void)pointer;
+    (void)axis_source;
+}
+
+static void pointer_axis_stop(void *data, struct wl_pointer *pointer, uint32_t time,
+                              uint32_t axis) {
+    (void)data;
+    (void)pointer;
+    (void)time;
+    (void)axis;
+}
+
+static void pointer_axis_discrete(void *data, struct wl_pointer *pointer, uint32_t axis,
+                                  int32_t discrete) {
+    (void)data;
+    (void)pointer;
+    (void)axis;
+    (void)discrete;
+}
+
+static const struct wl_pointer_listener pointer_listener = {
+    .enter = pointer_enter,
+    .leave = pointer_leave,
+    .motion = pointer_motion,
+    .button = pointer_button,
+    .axis = pointer_axis,
+    .frame = pointer_frame,
+    .axis_source = pointer_axis_source,
+    .axis_stop = pointer_axis_stop,
+    .axis_discrete = pointer_axis_discrete,
+};
+
 static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t capabilities) {
     (void)data;
     if ((capabilities & WL_SEAT_CAPABILITY_TOUCH) && !port.touch)
@@ -326,6 +440,24 @@ static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t capabil
         port.touch = NULL;
         port.pressed = false;
         queue_touch();
+    }
+    if ((capabilities & WL_SEAT_CAPABILITY_POINTER) && !port.pointer)
+    {
+        port.pointer = wl_seat_get_pointer(seat);
+        if (!port.pointer || wl_pointer_add_listener(port.pointer, &pointer_listener, NULL) != 0)
+            port.closed = true;
+    }
+    else if (!(capabilities & WL_SEAT_CAPABILITY_POINTER) && port.pointer)
+    {
+        wl_pointer_destroy(port.pointer);
+        port.pointer = NULL;
+        port.pointer_in_surface = false;
+        if (port.pointer_pressed)
+        {
+            port.pointer_pressed = false;
+            port.pressed = false;
+            queue_touch();
+        }
     }
 }
 
@@ -593,6 +725,7 @@ void xr_display_close(void) {
     if (port.toplevel) xdg_toplevel_destroy(port.toplevel);
     if (port.xdg_surface) xdg_surface_destroy(port.xdg_surface);
     if (port.surface) wl_surface_destroy(port.surface);
+    if (port.pointer) wl_pointer_destroy(port.pointer);
     if (port.touch) wl_touch_destroy(port.touch);
     if (port.seat) wl_seat_destroy(port.seat);
     if (port.shell) xdg_wm_base_destroy(port.shell);

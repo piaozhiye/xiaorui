@@ -25,6 +25,8 @@ ExecStart=/bin/sh -c '\
     --state-file /data/xiaorui/snapcast/state/sessions.json \
     --pairing-state-file /data/xiaorui/snapcast/state/pairing.json \
     --pairing-code-file /data/xiaorui/snapcast/state/pairing.code \
+    --pairing-display-file /data/xiaorui/snapcast/state/pairing-display.txt \
+    --pairing-rotate-request-file /data/xiaorui/snapcast/state/pairing-rotate.request \
     --allowed-hosts "$ALLOWED" \
     --music-root /userdata/xiaorui/music-library \
     --music-upload-root /userdata/xiaorui/music-uploads \

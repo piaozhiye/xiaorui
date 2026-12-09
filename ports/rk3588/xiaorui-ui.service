@@ -1,0 +1,13 @@
+[Unit]
+Description=Xiaorui LVGL Touch UI (RK3588 1080x1920 via Weston)
+After=display-manager.service xiaorui-live.service xiaorui-snapcast-center.service
+Wants=xiaorui-live.service xiaorui-snapcast-center.service
+
+[Service]
+Type=simple
+ExecStart=/data/xiaorui-ui/start-ui.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical.target

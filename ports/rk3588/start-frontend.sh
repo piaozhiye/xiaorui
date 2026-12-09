@@ -2,7 +2,8 @@
 # 启动 RK3588 前端进程（由 xiaorui-live.service 或手动调用）
 set -eu
 
-mkdir -p /run/xiaorui
+mkdir -p -m 700 /run/xiaorui
+chmod 700 /run/xiaorui
 rm -f /run/xiaorui/frontend.sock
 if [ -x /data/xiaorui/mixer-es8388.sh ]; then
     /data/xiaorui/mixer-es8388.sh
