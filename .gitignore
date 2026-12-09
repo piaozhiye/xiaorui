@@ -35,6 +35,7 @@ Linux_11.4.0_x86_64/
 !ui/third_party/lvgl/lib/*/liblvgl.so
 # 提示音例外: 板上提示音在仓库的唯一权威副本(部署可复现+可回溯 SHA)
 !board-server/cues/*.wav
+!ports/rk3588/demo-wavs/*.wav
 *.p3
 
 # 121MB 官方安装器不入库(PC 备份与上游可重取)

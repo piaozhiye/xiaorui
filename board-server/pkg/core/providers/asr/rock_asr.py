@@ -42,6 +42,7 @@ class ASRProvider(ASRProviderBase):
         self.model_dir = config.get("model_dir")
         self.auth_config = config.get("auth_config")
         self.lang = config.get("lang", "zh")
+        self.module_name = config.get("module_name", "ASR")
         self.timeout_s = float(config.get("timeout_s", 20))
         if not (self.lib_dir and self.model_dir and self.auth_config):
             raise ValueError("RockASR 需要 lib_dir/model_dir/auth_config 配置")
@@ -57,6 +58,7 @@ class ASRProvider(ASRProviderBase):
                 "asr_helper.py",
                 ["--lib-dir", self.lib_dir, "--data-dir", self.model_dir,
                  "--auth-config", self.auth_config, "--lang", self.lang,
+                 "--module-name", self.module_name,
                  "--timeout", self.timeout_s],
                 env_extra={"LD_LIBRARY_PATH": self.lib_dir},
             ),

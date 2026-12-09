@@ -45,7 +45,7 @@ def npu_exclusive():
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 class AsrEngine:
-    def __init__(self, lib_dir, data_dir, auth_config, lang="zh"):
+    def __init__(self, lib_dir, data_dir, auth_config, lang="zh", module_name="ASR"):
         langs = {"zh": rockx.ROCKASR_LANG_CHINESE,
                  "en": rockx.ROCKASR_LANG_ENGLISH}
         src = langs.get(lang, rockx.ROCKASR_LANG_CHINESE)
@@ -58,7 +58,8 @@ class AsrEngine:
         self.dummy = rockx.RESULT_CALLBACK(lambda *a: None)
 
         init_param = rockx.RockXAsrInitParam()
-        init_param.modelName = b"ASR_SS_ZH_EN"
+        if module_name == "ASR":
+            init_param.modelName = b"ASR_SS_ZH_EN"
         init_param.workMode = rockx.ROCKASR_MODE_TRANSCRIBE
         init_param.langMode.source = src
         init_param.langMode.target = tgt
@@ -70,11 +71,13 @@ class AsrEngine:
         self._init_param = init_param
 
         self.handle = self.rx.create()
-        self.rx.set_str(self.handle, None, rockx.ROCKX_KEY_MODULE_NAME, "ASR")
+        self.rx.set_str(self.handle, None, rockx.ROCKX_KEY_MODULE_NAME, module_name)
         self.rx.set_str(self.handle, None, rockx.ROCKX_KEY_DATA_PATH, data_dir)
         self.rx.set_str(self.handle, None, rockx.ROCKX_KEY_AUTH_CONFIG, auth_config)
         self.rx.set_int(self.handle, None, "src_sample_rate", SAMPLE_RATE)
-        self.rx.set_ptr(self.handle, "ASR", "param",
+        if module_name == "LLMASR":
+            self.rx.set_int(self.handle, module_name, "chunk_size", 10)
+        self.rx.set_ptr(self.handle, module_name, "param",
                         rockx.ctypes.byref(init_param), 1)
         with npu_exclusive():
             self.rx.init(self.handle)
@@ -200,6 +203,7 @@ def main():
     ap.add_argument("--data-dir", required=True)
     ap.add_argument("--auth-config", required=True)
     ap.add_argument("--lang", default="zh")
+    ap.add_argument("--module-name", default="ASR")
     ap.add_argument("--timeout", type=float, default=20.0)
     args = ap.parse_args()
 
@@ -207,7 +211,8 @@ def main():
     stdout = _redirect_c_stdout_to_stderr()
 
     try:
-        engine = AsrEngine(args.lib_dir, args.data_dir, args.auth_config, args.lang)
+        engine = AsrEngine(args.lib_dir, args.data_dir, args.auth_config,
+                           args.lang, args.module_name)
     except Exception as e:  # noqa: BLE001
         framing.send_msg(stdout, {"ok": False, "error": f"ASR init 失败: {e}"})
         return 3

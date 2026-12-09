@@ -1,0 +1,104 @@
+# RK3588 板内网关配置（板端全离线形态）
+#
+# 部署位置（Debian 12 下 /data 软链到 /userdata/xiaorui-data）:
+#   /data/xiaorui-gateway/server/           网关代码 (board-server/pkg)
+#   /data/xiaorui-gateway/work/             cwd (core/models 软链)
+#   /data/xiaorui-gateway/data/.config.yaml 本文件（经 render-config.py 注入 wakeup_words）
+#   /data/xiaorui-gateway/models/           snakers4_silero-vad
+#   /data/xiaorui-server/                   RKLLM 运行时/模型, SenseVoice ASR, Matcha TTS
+server:
+  ip: 127.0.0.1
+  port: 8001
+  http_port: 8004
+  auth:
+    enabled: false
+    allowed_devices: []
+
+enable_websocket_ping: true
+enable_wakeup_words_response_cache: false
+enable_greeting: true
+
+tts_audio_send_delay: 20
+tts_prebuffer_ms: 4000
+tts_lead_ms: 2000
+tts_max_ahead_ms: 12000
+
+selected_module:
+  VAD: SileroVAD
+  ASR: RockASR
+  LLM: LocalQwen
+  TTS: RockTTS
+  Memory: nomem
+  Intent: function_call
+
+LLM:
+  LocalQwen:
+    # 板内 3 核 NPU 上的 RKLLM 服务 (llm_rkllm.py, OpenAI 兼容 SSE)
+    type: openai
+    model_name: qwen2.5-1.5b-instruct
+    base_url: http://127.0.0.1:8112/v1
+    api_key: local
+    temperature: 0.7
+    max_tokens: 256
+    timeout:
+      pool: 2
+      connect: 3
+      write: 5
+      read: 60
+
+ASR:
+  RockASR:
+    type: rock_asr
+    lib_dir: /data/xiaorui-server/rockasr/lib
+    model_dir: /data/xiaorui-server/rockasr/data
+    auth_config: /data/xiaorui-server/rockasr/rockx_auth_config.json
+    module_name: LLMASR
+    lang: zh
+    idle_s: 3600
+    timeout_s: 20
+  LocalSenseVoice:
+    type: sherpa_onnx_local
+    model_type: sense_voice
+    model_dir: /data/xiaorui-server/asr-sense-voice
+    output_dir: tmp/asr
+    api_key: local
+
+TTS:
+  RockTTS:
+    type: rock_tts
+    lib_dir: /data/xiaorui-server/rocktts/lib
+    model_dir: /data/xiaorui-server/rocktts/data
+    auth_config: /data/xiaorui-server/rocktts/rockx_auth_config.json
+    alpha: 1.0
+    timeout_s: 30
+  SherpaLocal:
+    type: sherpa_local
+    engine: matcha
+    model_dir: /data/xiaorui-server/tts-matcha/matcha-icefall-zh-baker
+    sid: 0
+    num_threads: 4
+    speed: 1.05
+    output_dir: tmp/
+
+VAD:
+  SileroVAD:
+    type: silero
+    threshold: 0.5
+    threshold_low: 0.3
+    model_dir: models/snakers4_silero-vad
+    min_silence_duration_ms: 200
+
+plugins:
+  play_music:
+    music_dir: "/data/xiaorui-gateway/server/music"
+    music_ext:
+      - ".p3"
+      - ".wav"
+      - ".mp3"
+    refresh_time: 300
+
+Intent:
+  function_call:
+    functions:
+      - play_music
+      - control_music

@@ -202,6 +202,9 @@ class RkLlm:
         param.top_p = 0.9
         param.temperature = 0.7
         param.skip_special_token = True
+        domain_id = os.environ.get("XR_RKLLM_DOMAIN_ID")
+        if domain_id is not None and domain_id != "":
+            param.extend_param.base_domain_id = int(domain_id)
 
         self.q = queue.Queue()
         self.done = threading.Event()
@@ -245,9 +248,11 @@ class RkLlm:
             st = lib.rkllm_init(ctypes.byref(self.handle), ctypes.byref(param), ctypes.byref(cb))
         if st != 0:
             raise RuntimeError(f"rkllm_init failed: {st}")
+        postfix = b"<|im_end|>\n<|im_start|>assistant\n"
+        if "qwen3" in os.path.basename(model_path).lower():
+            postfix += b"<think>\n\n</think>\n\n"
         lib.rkllm_set_chat_template(
-            self.handle,
-            system_prompt.encode(), b"<|im_start|>user\n", b"<|im_end|>\n<|im_start|>assistant\n")
+            self.handle, system_prompt.encode(), b"<|im_start|>user\n", postfix)
         print("[rkllm] model ready", flush=True)
 
     def chat(self, user_text):

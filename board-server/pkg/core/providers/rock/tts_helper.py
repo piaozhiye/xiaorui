@@ -119,7 +119,23 @@ class TtsEngine:
         if not pcm:
             raise rockx.RockXError(
                 f"TTS 无输出 (last_frame={self._last_frame}, {elapsed:.1f}s)")
+        pcm = _smooth_tail(pcm)
         return pcm, elapsed
+
+
+def _smooth_tail(pcm: bytes) -> bytes:
+    """给 RockTTS 原始 24k/S16LE PCM 加 15ms 余弦淡出 + 120ms 尾静音，消除句尾硬切感。"""
+    import math
+    import struct
+    n = len(pcm) // 2
+    if n < 64:
+        return pcm
+    fo = min(360, n // 4)  # 15ms @ 24kHz
+    tail_off = (n - fo) * 2
+    tail = list(struct.unpack(f"<{fo}h", pcm[tail_off:n * 2]))
+    for i in range(fo):
+        tail[i] = int(tail[i] * 0.5 * (1.0 + math.cos(math.pi * i / fo)))
+    return pcm[:tail_off] + struct.pack(f"<{fo}h", *tail) + (b"\x00" * (2880 * 2))
 
 
 

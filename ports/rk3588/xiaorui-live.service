@@ -1,0 +1,13 @@
+[Unit]
+Description=Xiaorui Live Voice Frontend (RK3588 ES8388)
+After=sound.target xiaorui-gateway.service
+Wants=xiaorui-gateway.service
+
+[Service]
+Type=simple
+ExecStart=/data/xiaorui/start-frontend.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

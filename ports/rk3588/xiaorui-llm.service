@@ -1,0 +1,15 @@
+[Unit]
+Description=Xiaorui RKLLM Local NPU Server (RK3588 :8112)
+After=local-fs.target
+
+[Service]
+Type=simple
+Environment="XR_RKLLM_DOMAIN_ID=1"
+Environment="XR_RKLLM_PERSONA=你是小瑞，运行在 RK3588 开发板上的端侧语音助手，大脑在本机 NPU 上本地推理。回答控制在两三句话内，适合语音播报，不要用列表。"
+ExecStart=/data/gwvenv/bin/python /data/xiaorui-server/llm_rkllm.py --model /data/xiaorui-server/qwen3.5-2b-rk3588-w8a8.rkllm
+Restart=on-failure
+RestartSec=3
+OOMScoreAdjust=-500
+
+[Install]
+WantedBy=multi-user.target

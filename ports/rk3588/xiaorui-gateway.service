@@ -1,0 +1,19 @@
+[Unit]
+Description=Xiaorui Voice Gateway (RK3588 :8001/:8004)
+After=network.target xiaorui-llm.service
+Wants=xiaorui-llm.service
+
+[Service]
+Type=simple
+WorkingDirectory=/data/xiaorui-gateway/work
+Environment="PYTHONPATH=/data/xiaorui-gateway/server"
+Environment="XR_DATA_DIR=/data/xiaorui-gateway/data"
+Environment="XR_CONFIG_FILE=/data/xiaorui-gateway/data/.config.yaml"
+ExecStartPre=/bin/sh -c 'mkdir -p /data/xiaorui-gateway/work/tmp /data/xiaorui-gateway/data && ln -sfn /data/xiaorui-gateway/server/core /data/xiaorui-gateway/work/core && ln -sfn /data/xiaorui-gateway/models /data/xiaorui-gateway/work/models && ln -sfn /data/xiaorui-gateway/server/music /data/xiaorui-gateway/work/music && ln -sfn /data/xiaorui-gateway/server/music-online /data/xiaorui-gateway/work/music-online'
+ExecStart=/data/gwvenv/bin/python /data/xiaorui-gateway/server/app.py
+Restart=on-failure
+RestartSec=3
+OOMScoreAdjust=-500
+
+[Install]
+WantedBy=multi-user.target

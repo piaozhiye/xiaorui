@@ -259,10 +259,15 @@ class RockX:
 def load_rockx(lib_dir, algo_lib, extra_preload=()):
     """按依赖顺序加载 rockx2 运行时 + 算法库, 返回 RockX.
 
-    lib_dir 里需要: librknnrt.so librockx2.so librockx_modules.so (+ extra_preload)
-    algo_lib 是算法库文件名, 如 "librocktts.so" / "librockasr.so"。
+    兼容 RockX2 1.1 (librockx_modules.so) 与 RockX2 1.3 (librockx_aicore.so),
+    以及 RockASR2 附带的 librkllmrt.so / librknn3_api.so / libgomp.so.1。
     """
-    preload = [os.path.join(lib_dir, n) for n in
-               ("librknnrt.so", "librockx2.so", "librockx_modules.so")]
-    preload += [os.path.join(lib_dir, n) for n in extra_preload]
+    candidates = (
+        "libgomp.so.1", "librknnrt.so", "librknn3_api.so", "librkllmrt.so",
+        "librockx2.so", "librockx_modules.so", "librockx_aicore.so",
+    )
+    preload = [os.path.join(lib_dir, n) for n in candidates
+               if os.path.exists(os.path.join(lib_dir, n))]
+    preload += [os.path.join(lib_dir, n) for n in extra_preload
+                if os.path.exists(os.path.join(lib_dir, n))]
     return RockX(os.path.join(lib_dir, algo_lib), preload=preload)
