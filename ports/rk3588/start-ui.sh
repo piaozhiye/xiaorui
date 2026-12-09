@@ -1,29 +1,14 @@
 #!/bin/bash
-# 在 RK3588 Debian 12 Xorg 桌面上以全屏 1080x1920 Weston 托管 LVGL xiaorui_ui
+# 在 RK3588 Debian 12 上以原生 DRM Weston (1080x1920 + libinput wl_touch) 托管 LVGL xiaorui_ui
 set -eu
 
 UI_DIR="${XR_UI_DIR:-/data/xiaorui-ui}"
-export DISPLAY="${DISPLAY:-:0}"
 
-# 自动发现 Xorg 授权文件（LightDM 或桌面用户）
-if [ -z "${XAUTHORITY:-}" ]; then
-    for candidate in /var/run/lightdm/root/:0 /home/rockchip/.Xauthority /root/.Xauthority; do
-        if [ -r "$candidate" ]; then
-            export XAUTHORITY="$candidate"
-            break
-        fi
-    done
-fi
-
-# 等待 Xorg :0 就绪（最多 30s）
-i=0
-while [ "$i" -lt 30 ]; do
-    if [ -S /tmp/.X11-unix/X0 ]; then
-        break
-    fi
+# 释放 DRM master（如 LightDM/Xorg 正在占用）
+if systemctl is-active --quiet lightdm 2>/dev/null; then
+    systemctl stop lightdm || true
     sleep 1
-    i=$((i + 1))
-done
+fi
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/xiaorui-ui}"
 mkdir -p -m 700 "$XDG_RUNTIME_DIR"
@@ -39,16 +24,13 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# 启动全屏 1080x1920 竖屏 Weston（不接管 DRM，退出即回到 XFCE 桌面）
-# Mali X11-backend 的 EGL surface 易冲突，LVGL 走 wl_shm，--use-pixman 最稳
+# 原生 DRM + libinput（直读 hyn_ts 触摸屏，发原生 wl_touch 精准绝对坐标）
 weston \
-    --backend=x11-backend.so \
+    --backend=drm-backend.so \
     --use-pixman \
-    --fullscreen \
-    --width=1080 \
-    --height=1920 \
+    --tty=1 \
     --socket="$WAYLAND_DISPLAY" \
-    --config="$UI_DIR/weston-x11.ini" \
+    --config="$UI_DIR/weston-drm.ini" \
     --log="$XDG_RUNTIME_DIR/weston.log" &
 WESTON_PID=$!
 

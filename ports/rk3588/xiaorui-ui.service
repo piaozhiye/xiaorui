@@ -1,6 +1,6 @@
 [Unit]
-Description=Xiaorui LVGL Touch UI (RK3588 1080x1920 via Weston)
-After=display-manager.service xiaorui-live.service xiaorui-snapcast-center.service
+Description=Xiaorui LVGL Touch UI (RK3588 1080x1920 via DRM Weston)
+After=systemd-user-sessions.service xiaorui-live.service xiaorui-snapcast-center.service
 Wants=xiaorui-live.service xiaorui-snapcast-center.service
 
 [Service]
@@ -10,4 +10,4 @@ Restart=on-failure
 RestartSec=3
 
 [Install]
-WantedBy=graphical.target
+WantedBy=multi-user.target

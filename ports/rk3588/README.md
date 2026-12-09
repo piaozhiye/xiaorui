@@ -35,41 +35,19 @@ bash ports/rk3588/deploy.sh [ADB_SERIAL]
 
 如本机 `sherpa-onnx` aarch64 构建目录不同，可显式指定 `XR_SHERPA_BUILD` 或 `XR_SHERPA_LIB_DIR`。
 
-## 3. Docker Music Assistant + Snapcast 多房间音乐
+## 3. Docker Music Assistant + Snapcast + 触摸屏 UI 一键部署
+
+在完成基础语音部署后，执行一键脚本即可安装 Docker MA (`:8095`)、Snapserver/Snapclient、`libturbojpeg0`（用于二维码与专辑封面 JPEG 解码）、运行 `auto_provision_local()` 完成首次引导与本机 Snapcast 绑定，并编译启动 1080×1920 原生 DRM Weston LVGL 触摸界面：
 
 ```bash
-# 1) 安装依赖
-apt-get install -y docker.io snapserver snapclient ffmpeg
-
-# 2) 启动 Music Assistant Server（数据落在 /userdata，host 网络）
-docker run -d --name music-assistant-server --restart unless-stopped \
-  --network host -e TZ=Asia/Shanghai \
-  -v /userdata/xiaorui/music-assistant:/data \
-  ghcr.io/music-assistant/server:2.10.13
-
-# 3) 配置 snapclient 走 xr_spk dmix
-echo 'SNAPCLIENT_OPTS="-h 127.0.0.1 -p 1704 --hostID xiaorui-rk3588 -s xr_spk"' > /etc/default/snapclient
-systemctl enable --now snapserver snapclient
-
-# 4) 启用小瑞音乐控制中心（:8765 手机页 + :8766 语音桥）
-cp ports/rk3588/xiaorui-snapcast-center.service /etc/systemd/system/
-systemctl daemon-reload && systemctl enable --now xiaorui-snapcast-center
+bash ports/rk3588/deploy-music-ui.sh [ADB_SERIAL]
 ```
 
 访问入口：`http://<板端IP>:8095`（MA 后台）、`http://<板端IP>:8765`（小瑞手机控制页，配对码见 `/data/xiaorui/snapcast/state/pairing.code`）、`http://<板端IP>:1780`（Snapweb）。
 
-## 4. 板载 1080×1920 LVGL 触摸屏 UI
+> 如需临时切回 XFCE 桌面：`systemctl stop xiaorui-ui && systemctl start lightdm`。
 
-RK3588 Debian 12 保留现有 Xorg + XFCE 桌面，通过全屏嵌套 `weston --backend=x11-backend.so --use-pixman` 托管 `ui/`（LVGL 8.4 竖屏触摸界面），退出界面即返回桌面：
-
-```bash
-# 将 ui 产物与配置部署到 /data/xiaorui-ui/，然后启用服务
-cp ports/rk3588/weston-x11.ini ports/rk3588/start-ui.sh /data/xiaorui-ui/
-cp ports/rk3588/xiaorui-ui.service /etc/systemd/system/
-systemctl daemon-reload && systemctl enable --now xiaorui-ui
-```
-
-## 5. 日常运维与排查（板端）
+## 4. 日常运维与排查（板端）
 
 ```bash
 # 服务状态与控制
