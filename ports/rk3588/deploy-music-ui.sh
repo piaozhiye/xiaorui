@@ -72,7 +72,12 @@ adb_cmd shell 'mkdir -p /data/xiaorui/snapcast/center /data/xiaorui/snapcast/sta
 tar -C "$ROOT/tools/snapcast_center" --exclude='__pycache__' -cf - . \
     | adb_cmd shell 'tar -C /data/xiaorui/snapcast/center -xf -'
 adb_cmd push "$PORT/xiaorui-snapcast-center.service" /etc/systemd/system/xiaorui-snapcast-center.service
+adb_cmd push "$PORT/xiaorui-ncm-api.service" /etc/systemd/system/xiaorui-ncm-api.service
 adb_cmd push "$PORT/start-frontend.sh" /data/xiaorui/start-frontend.sh
+if [ -n "${XR_NCM_API_TAR:-}" ] && [ -f "$XR_NCM_API_TAR" ]; then
+    adb_cmd push "$XR_NCM_API_TAR" /data/xiaorui/ncm-api.tar.gz
+    adb_cmd shell 'tar -xzf /data/xiaorui/ncm-api.tar.gz -C /data/xiaorui/ && rm -f /data/xiaorui/ncm-api.tar.gz && systemctl daemon-reload && systemctl enable --now xiaorui-ncm-api'
+fi
 adb_cmd shell '
 set -e
 chmod +x /data/xiaorui/start-frontend.sh
