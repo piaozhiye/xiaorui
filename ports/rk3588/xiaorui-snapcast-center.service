@@ -1,7 +1,7 @@
 [Unit]
 Description=Xiaorui Snapcast Music Control Center (RK3588 :8765 / voice :8766)
-After=network-online.target snapserver.service
-Wants=snapserver.service
+After=network-online.target docker.service
+Wants=docker.service
 
 [Service]
 Type=simple

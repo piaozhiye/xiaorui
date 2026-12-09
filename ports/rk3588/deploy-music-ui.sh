@@ -18,13 +18,13 @@ adb_cmd() { adb "${ADB_ARGS[@]}" "$@"; }
 
 MA_IMAGE="${XR_MA_IMAGE:-ghcr.io/music-assistant/server:2.10.13}"
 
-echo "[1/6] 安装板端系统依赖 (docker.io / snapcast / ffmpeg / libturbojpeg0 / weston)..."
+echo "[1/6] 安装板端系统依赖 (docker.io / snapclient / ffmpeg / libturbojpeg0 / weston)..."
 adb_cmd shell '
 set -e
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y --no-install-recommends \
-    docker.io snapserver snapclient ffmpeg libturbojpeg0 weston wayland-scanner \
+    docker.io snapclient ffmpeg libturbojpeg0 weston wayland-scanner \
     fonts-wqy-microhei fonts-wqy-zenhei
 '
 
@@ -55,14 +55,16 @@ else
 fi
 "
 
-echo "[3/6] 配置 Snapserver / Snapclient (xr_spk dmix)..."
+echo "[3/6] 配置 Snapclient (xr_spk dmix，对接 MA 内置 snapserver v0.34.0)..."
 adb_cmd shell '
 set -e
+# Debian 12 自带 snapserver v0.26.0 不支持 Stream.AddStream RPC，停用以让 MA 内置 v0.34.0 接管 :1704/:1705/:1780
+systemctl disable --now snapserver 2>/dev/null || true
 cat > /etc/default/snapclient << "EOF"
 START_SNAPCLIENT=true
 SNAPCLIENT_OPTS="-h 127.0.0.1 -p 1704 --hostID xiaorui-rk3588 -s xr_spk"
 EOF
-systemctl enable --now snapserver snapclient
+systemctl enable --now snapclient
 '
 
 echo "[4/6] 部署小瑞音乐控制中心 (:8765/:8766) 并自动引导 Music Assistant..."
@@ -79,6 +81,20 @@ systemctl daemon-reload
 systemctl enable --now xiaorui-snapcast-center
 PYTHONPATH=/data/xiaorui-gateway/server /data/gwvenv/bin/python -c \
     "import json; from core.utils.music_assistant import auto_provision_local; print(json.dumps(auto_provision_local(), ensure_ascii=False))"
+# 切换 MA 使用内置 snapserver v0.34.0（支持 Stream.AddStream，免 Debian 12 v0.26.0 兼容问题）
+PYTHONPATH=/data/xiaorui-gateway/server /data/gwvenv/bin/python - << "PY"
+from core.utils import music_assistant as ma
+cfg = ma._get_config(None)
+def switch_builtin(c):
+    providers = c.command("config/providers") or []
+    sc = next((p for p in providers if isinstance(p, dict) and p.get("domain") == "snapcast"), None)
+    params = {"provider_domain": "snapcast", "values": {"snapcast_use_external_server": False}}
+    if sc:
+        params["instance_id"] = sc["instance_id"]
+    c.command("config/providers/save", params, timeout=15.0)
+ma._run_with_ma(cfg, "switch-builtin-snapserver", switch_builtin)
+PY
+systemctl restart snapclient
 '
 
 echo "[5/6] 在板端编译并部署 1080x1920 LVGL 触摸屏 UI (原生 DRM Weston)..."
@@ -122,7 +138,7 @@ systemctl enable --now xiaorui-ui
 
 echo "[6/6] 验证全部服务状态..."
 adb_cmd shell '
-for s in docker snapserver snapclient xiaorui-snapcast-center xiaorui-llm xiaorui-gateway xiaorui-live xiaorui-ui; do
+for s in docker snapclient xiaorui-snapcast-center xiaorui-llm xiaorui-gateway xiaorui-live xiaorui-ui; do
     printf "  %-26s %s\n" "$s" "$(systemctl is-active $s 2>/dev/null || echo inactive)"
 done
 '
