@@ -57,8 +57,12 @@ def duck_off():
     if not ducked:
         return
     if saved_cid and saved_vol is not None:
-        set_client_vol(saved_cid, saved_vol, False)
-        print(f"[duck] OFF: {saved_cid} restore -> {saved_vol}%", flush=True)
+        _, cur_vol, cur_muted = get_client_vol()
+        if cur_vol is not None and cur_vol != DUCK_VOL:
+            print(f"[duck] OFF: {saved_cid} keep user/MA vol -> {cur_vol}% (was {saved_vol}%)", flush=True)
+        else:
+            set_client_vol(saved_cid, saved_vol, cur_muted)
+            print(f"[duck] OFF: {saved_cid} restore -> {saved_vol}%", flush=True)
     ducked = False
     saved_cid = None
     saved_vol = None

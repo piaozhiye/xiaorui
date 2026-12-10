@@ -94,7 +94,7 @@ plugins:
     base_url: "http://127.0.0.1:8766"
   music_assistant:
     enabled: false
-    player_name: "xiaorui-rk3588"
+    player_id: "ma_xiaoruirk3588"
   play_music:
     music_dir: "/data/xiaorui-gateway/server/music"
     music_ext:
