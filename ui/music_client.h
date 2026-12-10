@@ -35,6 +35,8 @@ typedef struct {
     int queue_size;
     int shuffle_enabled;
     char repeat_mode[16];
+    int volume;
+    int has_volume;
 } xr_music_status_t;
 
 int xr_music_client_request(const char *action, int value, char *response,

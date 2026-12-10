@@ -791,6 +791,24 @@ static void update_music_mode_buttons(void) {
 
 static void apply_music_status_to_ui(const xr_music_status_t *status) {
     if (!status) return;
+    if (status->has_volume && status->volume != music_volume) {
+        bool dragging =
+            (music_volume_slider && lv_obj_has_state(music_volume_slider, LV_STATE_PRESSED)) ||
+            (volume_slider && lv_obj_has_state(volume_slider, LV_STATE_PRESSED));
+        if (!dragging) {
+            char vtext[16];
+            music_volume = status->volume;
+            snprintf(vtext, sizeof(vtext), "%d%%", music_volume);
+            if (music_volume_slider)
+                lv_slider_set_value(music_volume_slider, music_volume, LV_ANIM_OFF);
+            if (music_volume_percent_label)
+                lv_label_set_text(music_volume_percent_label, vtext);
+            if (volume_slider)
+                lv_slider_set_value(volume_slider, music_volume, LV_ANIM_OFF);
+            if (volume_label)
+                lv_label_set_text(volume_label, vtext);
+        }
+    }
     if (music_current_ma) {
         music_ma_shuffle_enabled = status->shuffle_enabled != 0;
         snprintf(music_ma_repeat_mode, sizeof(music_ma_repeat_mode), "%s",

@@ -288,6 +288,11 @@ static int music_status_from_path(const char *path, xr_music_status_t *status)
                                strstr(json, "\"shuffle_enabled\":true") != NULL) ? 1 : 0;
     (void)copy_json_string(json, "repeat_mode", status->repeat_mode,
                            sizeof(status->repeat_mode));
+    parsed = copy_json_number(json, "volume", &number);
+    if (parsed == 0 && number >= 0.0 && number <= 100.0) {
+        status->volume = (int)(number + 0.5);
+        status->has_volume = 1;
+    }
     return 0;
 }
 

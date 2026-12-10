@@ -676,5 +676,6 @@ class MusicAssistantCatalog:
             "queue_size": result.get("queue_size", 0),
             "shuffle_enabled": bool(result.get("shuffle_enabled", False)),
             "repeat_mode": str(result.get("repeat_mode") or "off").lower(),
+            "volume": result.get("volume"),
             "error": result.get("error"),
         }}

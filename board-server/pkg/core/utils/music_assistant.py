@@ -959,6 +959,9 @@ def status_snapshot(conn):
         if isinstance(path, str) and len(path) <= 1024 and path.startswith(("http://", "https://")):
             image_url = path
             break
+    raw_vol = _player.get("volume_level") if isinstance(_player, dict) else None
+    volume = (max(0, min(100, int(round(raw_vol))))
+              if isinstance(raw_vol, (int, float)) and not isinstance(raw_vol, bool) else None)
     return {
         "ok": True, "state": state,
         "title": title or display_name,
@@ -972,6 +975,7 @@ def status_snapshot(conn):
         "queue_size": queue_size,
         "shuffle_enabled": bool(queue.get("shuffle_enabled", False)),
         "repeat_mode": str(queue.get("repeat_mode") or "off").lower(),
+        "volume": volume,
         "error": "",
     }
 
