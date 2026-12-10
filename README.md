@@ -8,6 +8,7 @@
 
 - [RK3562 Docker + Music Assistant 部署与内核配置](ports/rk3562/DOCKER-MA.md)：Buildroot kernel config fragment、Docker daemon、开机顺序、扫码入口和 4GB 资源实测。
 - [RK3562 复现指南](ports/rk3562/REPRODUCE.md) · [部署说明](ports/rk3562/DEPLOYMENT.md)
+- [RK3588 8GB + Debian 12 全离线语音 + DLP VQE + Docker MA + 触摸屏 UI](ports/rk3588/README.md)：3 核 NPU 双 Domain 无锁并发（RockASR2 + Qwen3.5-2B + RockTTS）、2mic+2ref DLP mmap 回声消除、自动音乐 Duck 与 1080×1920 原生 DRM 触摸界面。
 
 ### 开箱使用与手机入口
 
@@ -71,6 +72,7 @@
 
 | 平台 | 模式 | NPU | 状态 |
 |---|---|---|---|
+| RK3588 8GB | Debian 12 + 全离线语音 + 2mic+2ref DLP mmap VQE + Docker MA/Snapcast + 原生 DRM 触摸 UI | 3 核 6 TOPS 双 Domain 无锁并发（Domain 0: RockASR2 + RockTTS；Domain 1: Qwen3.5-2B） | **已验证**（6/6 音乐双讲语音指令 + 音量三端同步，详见 [RK3588 专页](ports/rk3588/README.md)） |
 | RK3562 4GB | Buildroot + Docker MA + Snapcast 多设备音乐与语音控制 | NPU 用于语音推理；MA 使用 CPU | 已部署并完成板端控制指令测试；资源快照与内核配置见 [专页](ports/rk3562/DOCKER-MA.md) |
 | RK3576 | 双模（云 + 端侧全离线） | 有（ASR 精修 + 本地 LLM） | **已验证**（本仓主述） |
 | RK3308 | 云端音频模式 | 无 | 云端单模端到端**已跑通**（2026-10-21 板测，网关在板外） |
