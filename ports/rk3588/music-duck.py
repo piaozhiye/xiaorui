@@ -71,9 +71,9 @@ def main():
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1
     )
     for line in proc.stdout:
-        if ("KWS 命中" in line or "检测到说话" in line or "sentence_start" in line):
+        if ("KWS 命中" in line or "sentence_start" in line):
             duck_on()
-        elif ("回答完毕" in line or "收轮" in line or "放弃" in line or "跟说窗超时" in line or "[xr] bye" in line):
+        elif ("回答完毕" in line or "收轮" in line or "放弃" in line or "跟说窗超时" in line or "撤销声学临时窗口" in line or "[xr] bye" in line):
             duck_off()
 
 if __name__ == "__main__":
