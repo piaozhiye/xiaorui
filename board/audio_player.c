@@ -380,6 +380,26 @@ static void *player_thread(void *arg) {
                     music_avail, (double)music_avail / 24.0);
         }
 
+        /* TTS 冷启动预缓冲：从静音起播时先攒够 ~160ms（至少 2 个 period）再写 ALSA，
+         * 避免流式 TTS 首包抖动触发 EPIPE (spk underrun) 导致开头一两个字卡顿。
+         * 收到 EOF 或等满 250ms 立即放行，不拖慢短提示音。 */
+        if (!music_on && !pcm_active && voice_avail > 0 && !ring_eof) {
+            size_t preroll_target = spk_period_samples * 2;
+            if (preroll_target < 3840) preroll_target = 3840; /* 160ms @ 24kHz */
+            int preroll_waited_ms = 0;
+            while (voice_avail < preroll_target && !ring_eof && player_running &&
+                   preroll_waited_ms < 250) {
+                struct timespec ts;
+                clock_gettime(CLOCK_MONOTONIC, &ts);
+                ts.tv_nsec += 25L * 1000000L;
+                if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+                int rc = pthread_cond_timedwait(&ring_cv, &ring_mu, &ts);
+                voice_avail = ring_w >= ring_r ? ring_w - ring_r : RING_SAMPLES - ring_r + ring_w;
+                if (rc == ETIMEDOUT) preroll_waited_ms += 25;
+            }
+            if (!player_running) { pthread_mutex_unlock(&ring_mu); break; }
+        }
+
         /* TTS-only retains the existing period batching. It avoids feeding
          * tiny network fragments directly to ALSA; a final short tail is
          * released after 300ms or immediately at EOF. */
