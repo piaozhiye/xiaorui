@@ -1,0 +1,12 @@
+[Unit]
+Description=Xiaorui RK3588 ES8388 Mixer & DLP Mode Init
+After=sound.target
+Before=snapclient.service xiaorui-live.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/data/xiaorui/mixer-es8388.sh
+
+[Install]
+WantedBy=multi-user.target

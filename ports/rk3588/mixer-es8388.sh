@@ -1,13 +1,5 @@
 #!/bin/sh
-# RK3588 + ES8388 板载麦/喇叭 mixer 设置（systemd 启动前调用）。
-#
-# 在线实测控件（rockchip,rk3588-evb10-v10, Debian 12, Linux 6.1.162）：
-#   card 1: rockchipes8388 [rockchip-es8388]
-#   Left/Right Channel Capture Volume: 0..8 (+3dB/档，8=+24dB)
-#   Main Mic Switch: on/off
-#   Speaker Switch: on/off
-#   PCM Volume: 0..192 (192=0dB)
-#   Output 1/2 Playback Volume: 0..33 (-45dB..+4.5dB, 1.5dB/档)
+# RK3588 + ES8388 板载麦/喇叭 + 2mic+2ref DLP mixer 初始化（在 snapclient 与 xiaorui-live 之前调用）。
 set -eu
 
 CARD="${XR_AUDIO_CARD:-}"
@@ -21,10 +13,10 @@ fi
 
 MIC_GAIN="${XR_MIC_GAIN:-8}"
 SPK_VOL="${XR_SPK_VOL:-20}"
+DLP_MODE="${XR_DLP_MODE:-4CH: 2 Mics + 2 Loopbacks}"
 
 set_control() {
-    amixer -c "$CARD" cset name="$1" "$2" >/dev/null 2>&1 \
-        || { echo "mixer 设置失败: $1 = $2" >&2; exit 1; }
+    amixer -c "$CARD" cset name="$1" "$2" >/dev/null 2>&1         || { echo "mixer 设置失败: $1 = $2" >&2; exit 1; }
 }
 
 # 采集：板载麦 PGA (+24dB) + 主麦开关
@@ -38,9 +30,19 @@ set_control "PCM Volume" "192,192"
 set_control "Output 1 Playback Volume" "${SPK_VOL},${SPK_VOL}"
 set_control "Output 2 Playback Volume" "${SPK_VOL},${SPK_VOL}"
 
+# DLP 软件数字回环（仅在目标模式与当前值不同时写入，避免已开流时 -EPERM）
+if amixer -c "$CARD" cget name="Software Digital Loopback Mode" >/dev/null 2>&1; then
+    CUR_VAL=$(amixer -c "$CARD" cget name="Software Digital Loopback Mode" | awk -F= '/: values=/{print $2; exit}')
+    if [ "$DLP_MODE" = "4CH: 2 Mics + 2 Loopbacks" ] && [ "$CUR_VAL" = "5" ]; then
+        : # already 4CH: 2 Mics + 2 Loopbacks
+    else
+        amixer -c "$CARD" cset name="Software Digital Loopback Mode" "$DLP_MODE" >/dev/null
+    fi
+fi
+
 # 禁止 ES8388 DAPM 空闲自动下电，防止功放开关产生爆音
 if [ -w /sys/devices/platform/es8388-sound/dailink-multicodecs/pmdown_time ]; then
     echo -1 > /sys/devices/platform/es8388-sound/dailink-multicodecs/pmdown_time 2>/dev/null || true
 fi
 
-echo "RK3588 ES8388 mixer 就绪 (card$CARD): 麦 PGA=$MIC_GAIN, 喇叭开, Output=${SPK_VOL}/33, PCM=192"
+echo "RK3588 ES8388 mixer 就绪 (card$CARD): 麦 PGA=$MIC_GAIN, Output=${SPK_VOL}/33, DLP=$DLP_MODE"

@@ -1,7 +1,7 @@
 [Unit]
-Description=Xiaorui Live Voice Frontend (RK3588 ES8388)
-After=sound.target xiaorui-gateway.service
-Wants=xiaorui-gateway.service
+Description=Xiaorui Live Voice Frontend (RK3588 ES8388 2mic+2ref VQE)
+After=sound.target xiaorui-audio-init.service xiaorui-gateway.service
+Wants=xiaorui-audio-init.service xiaorui-gateway.service
 
 [Service]
 Type=simple
